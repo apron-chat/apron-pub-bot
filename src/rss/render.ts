@@ -20,6 +20,10 @@ export interface FeedMeta {
 	link: string;
 	/** The feed's own URL, without a key. */
 	selfUrl: string;
+	/** The archive's next page, of older items (RFC 5005 §3), where there is one. */
+	nextUrl?: string;
+	/** On an archive page: the feed itself, its first page. */
+	firstUrl?: string;
 	/** An https image for the feed: the server's avatar. */
 	image?: string;
 	server: string;
@@ -126,6 +130,8 @@ export function renderFeed(meta: FeedMeta, items: readonly Item[], rooms: (roomI
 		`<link>${escapeXml(meta.link)}</link>`,
 		`<description>${escapeXml(meta.description)}</description>`,
 		`<atom:link href="${escapeXml(meta.selfUrl)}" rel="self" type="application/rss+xml"/>`,
+		...(meta.firstUrl ? [`<atom:link href="${escapeXml(meta.firstUrl)}" rel="first" type="application/rss+xml"/>`] : []),
+		...(meta.nextUrl ? [`<atom:link href="${escapeXml(meta.nextUrl)}" rel="next" type="application/rss+xml"/>`] : []),
 		`<generator>${escapeXml(meta.generator)}</generator>`,
 		`<ttl>${meta.ttlMinutes}</ttl>`,
 	];

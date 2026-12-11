@@ -1046,7 +1046,29 @@ export class PublicistBot {
 		const isPrivate = this.config.feedAccess === "private";
 		if (!reader) return new Response("This feed needs a key", { status: 401, headers: { "WWW-Authenticate": `Basic realm="${this.feedTitle().replace(/["\\]/g, "")}", charset="UTF-8"`, "Cache-Control": "no-store" } });
 		this.learnPublicUrl(request);
-		const meta = this.feedMeta(new URL(request.url).origin);
+		const url = new URL(request.url);
+		const meta = this.feedMeta(url.origin);
+		// The feed shows the newest FEED_MAX_ITEMS; /archive.xml pages back through every item kept (RFC 5005 paged feed).
+		const archive = url.pathname === "/archive.xml";
+		const cursor = archive ? /^(\d+)-(\d+)$/.exec(url.searchParams.get("before") ?? "") : null;
+		if (archive && url.searchParams.has("before") && !cursor) return new Response("before must be <published_at>-<message_id>", { status: 400 });
+		const size = this.config.feedMaxItems;
+		const page = cursor ? this.store.itemsBefore(Number(cursor[1]), cursor[2], size + 1) : this.store.latestItems(size + 1);
+		const items = page.slice(0, size);
+		// A key given in the query goes on to the next page, which needs it as well.
+		const key = url.searchParams.get("key");
+		const pageUrl = (before?: string) => {
+			const target = new URL(`${meta.link.replace(/\/$/, "")}${before === undefined ? "/feed.xml" : "/archive.xml"}`);
+			if (before !== undefined) target.searchParams.set("before", before);
+			if (key) target.searchParams.set("key", key);
+			return target.toString();
+		};
+		const last = items.at(-1);
+		if (page.length > size && last) meta.nextUrl = pageUrl(`${last.published_at}-${last.message_id}`);
+		if (archive) {
+			meta.firstUrl = pageUrl();
+			meta.selfUrl = `${meta.link.replace(/\/$/, "")}/archive.xml${cursor ? `?before=${cursor[0]}` : ""}`;
+		}
 		const version = this.store.feedVersion();
 		const etag = `"${version}-${(await shortHash(JSON.stringify(meta))).slice(0, 8)}"`;
 		const lastModified = new Date(Number(version) || 0).toUTCString();
@@ -1067,7 +1089,7 @@ export class PublicistBot {
 		if (inm ? inm.split(",").some((tag) => tag.trim().replace(/^W\//, "") === etag) : ims !== null && Date.parse(ims) >= Date.parse(lastModified)) {
 			return new Response(null, { status: 304, headers });
 		}
-		const body = renderFeed(meta, this.store.latestItems(this.config.feedMaxItems), (roomId) => this.store.room(roomId));
+		const body = renderFeed(meta, items, (roomId) => this.store.room(roomId));
 		return new Response(request.method === "HEAD" ? null : body, { status: 200, headers });
 	}
 

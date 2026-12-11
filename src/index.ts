@@ -4,6 +4,7 @@
  *
  * - `POST /apron`: the Apron server's webhook calls.
  * - `GET /feed.xml`: the published feed (also `/rss.xml` and `/feed`).
+ * - `GET /archive.xml?before=…`: older pages of it, back to the first item.
  * - `GET /`: a small page that links to the feed.
  * - cron: register, catch up, and poll the followed feeds.
  */
@@ -15,7 +16,7 @@ import { Store } from "./store.ts";
 
 export type { Env } from "./config.ts";
 
-const FEED_PATHS = new Set(["/feed.xml", "/rss.xml", "/feed"]);
+const FEED_PATHS = new Set(["/feed.xml", "/rss.xml", "/feed", "/archive.xml"]);
 
 export class PublicistBot extends DurableObject<Env> {
 	private bot?: Bot;

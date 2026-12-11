@@ -482,6 +482,24 @@ describe("feed title", () => {
 	});
 });
 
+describe("archive", () => {
+	it("keeps every item, and pages back through them past FEED_MAX_ITEMS", async () => {
+		const { bot, store } = await setup({ FEED_MAX_ITEMS: "2", FEED_ACCESS: "private", FEED_KEYS: "ada=abcdefghijklmnop1234" });
+		for (let n = 1; n <= 5; n++) store.saveItem({ message_id: String(1_700_000_000_000 + n), room_id: "general", author_id: "bob", author_name: "Bob", text: `Item ${n}`, format: "plain", embeds: "[]", publishers: ["alice"], full_publishers: ["alice"], published_at: n * 1000, updated_at: n * 1000 });
+		const pages: string[][] = [];
+		let url: string | undefined = "https://bot.test/feed.xml?key=abcdefghijklmnop1234";
+		while (url) {
+			const xml = await (await feedXml(bot, url)).text();
+			pages.push([...xml.matchAll(/<title>(Item \d)<\/title>/g)].map((match) => match[1]));
+			url = /<atom:link href="([^"]+)" rel="next"/.exec(xml)?.[1].replaceAll("&amp;", "&");
+			if (url) expect(url).toContain("key=abcdefghijklmnop1234");
+			if (pages.length > 1) expect(xml).toContain('rel="first"');
+		}
+		expect(pages).toEqual([["Item 5", "Item 4"], ["Item 3", "Item 2"], ["Item 1"]]);
+		expect((await feedXml(bot, "https://bot.test/archive.xml?before=nope&key=abcdefghijklmnop1234")).status).toBe(400);
+	});
+});
+
 describe("private feed", () => {
 	it("needs a key, in the query or as a Basic password", async () => {
 		const { bot } = await setup({ FEED_ACCESS: "private", FEED_KEYS: "alice=0123456789abcdefXYZ,bob=bobs-key-0123456789" });

@@ -70,7 +70,10 @@ The feed's title, description, and image come from the server (its `title`, `des
 `GET /feed.xml` serves RSS 2.0 with the newest `FEED_MAX_ITEMS` messages, with `ETag` and
 `Last-Modified` for conditional requests. `GET /` is a small page that links to it. The bot
 keeps every published message, however many the feed shows; only unpublishing, or deleting the
-message, removes one.
+message, removes one. The feed links to older pages
+([RFC 5005](https://www.rfc-editor.org/rfc/rfc5005#section-3) paged feed, `<atom:link rel="next">`),
+`GET /archive.xml?before=…`, each of `FEED_MAX_ITEMS` items, back to the first. A private feed's
+key in the query carries on to the next page.
 
 A full post's item has the message as HTML (Markdown rendered, raw HTML shown as text), with a
 title from its first line, and links to the message. A shared link's item has the link's

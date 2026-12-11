@@ -164,6 +164,14 @@ export class Store {
 		return this.sql.exec(`SELECT * FROM items ORDER BY published_at DESC, message_id DESC LIMIT ?`, limit).toArray().map(itemFrom);
 	}
 
+	/** The items after one in the feed's order (newest first): the archive's next page. */
+	itemsBefore(publishedAt: number, messageId: string, limit: number): Item[] {
+		return this.sql
+			.exec(`SELECT * FROM items WHERE published_at < ? OR (published_at = ? AND message_id < ?) ORDER BY published_at DESC, message_id DESC LIMIT ?`, publishedAt, publishedAt, messageId, limit)
+			.toArray()
+			.map(itemFrom);
+	}
+
 	/** Changes on each publish, edit, and unpublish, for the feed's ETag. */
 	feedVersion(): string {
 		return this.get("feed_version") ?? "0";
