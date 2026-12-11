@@ -71,6 +71,9 @@ export class FakeApron {
 	historyAcrossRooms = true;
 	roomListings = 0;
 	title: string | undefined = "Test Chat";
+	capabilities = ["rooms", "history", "reactions"];
+	/** Refuse ext.push_filters.reactions.all_public_rooms, as a server's policy may. */
+	denyAllPublicRooms = false;
 	description: string | undefined;
 	avatar: string | undefined;
 
@@ -188,7 +191,7 @@ export class FakeApron {
 				}
 			},
 		};
-		emit({ method: "server", params: { apron: 11, title: this.title, description: this.description, avatar: this.avatar, auth: ["token"], capabilities: ["rooms", "history", "reactions"], push: { webhook: { signature_keys: [this.signer.publicText], triggers: this.triggers, modes: ["full", "thin"] } } } });
+		emit({ method: "server", params: { apron: 11, title: this.title, description: this.description, avatar: this.avatar, auth: ["token"], capabilities: this.capabilities, push: { webhook: { signature_keys: [this.signer.publicText], triggers: this.triggers, modes: ["full", "thin"] } } } });
 		return socket;
 	};
 
@@ -201,6 +204,7 @@ export class FakeApron {
 				return { you: user };
 			}
 			case "push_register":
+				if (this.denyAllPublicRooms && params.ext?.push_filters?.reactions?.all_public_rooms) throw Object.assign(new Error("all_public_rooms is not allowed"), { code: -32003 });
 				this.pushRegistrations.push(params);
 				return { endpoint_id: this.endpointId, state: "verifying" };
 			case "room_list": {

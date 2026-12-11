@@ -46,6 +46,7 @@ const SCHEMA = [
 	`CREATE TABLE IF NOT EXISTS handled (message_id TEXT PRIMARY KEY, at INTEGER NOT NULL)`,
 	`CREATE TABLE IF NOT EXISTS reconcile (message_id TEXT PRIMARY KEY, at INTEGER NOT NULL)`,
 	`CREATE TABLE IF NOT EXISTS room_cursors (room_id TEXT PRIMARY KEY, log_id TEXT NOT NULL)`,
+	`CREATE TABLE IF NOT EXISTS reaction_seen (message_id TEXT PRIMARY KEY, log_id TEXT NOT NULL, at INTEGER NOT NULL)`,
 	`CREATE TABLE IF NOT EXISTS announcements (message_id TEXT PRIMARY KEY, room_id TEXT NOT NULL, announcement_id TEXT NOT NULL)`,
 ];
 
@@ -232,6 +233,19 @@ export class Store {
 		const ids = this.sql.exec(`SELECT message_id FROM reconcile ORDER BY at LIMIT ?`, limit).toArray().map((row) => String(row.message_id));
 		for (const id of ids) this.sql.exec(`DELETE FROM reconcile WHERE message_id = ?`, id);
 		return ids;
+	}
+
+	// The newest reactions record that the bot applied for each message: the
+	// webhook and history can both bring one, in either order.
+
+	reactionSeen(messageId: string): string | undefined {
+		const row = this.sql.exec(`SELECT log_id FROM reaction_seen WHERE message_id = ?`, messageId).toArray()[0];
+		return row ? String(row.log_id) : undefined;
+	}
+
+	markReactionSeen(messageId: string, logId: string, now: number): void {
+		this.sql.exec(`INSERT INTO reaction_seen (message_id, log_id, at) VALUES (?, ?, ?) ON CONFLICT (message_id) DO UPDATE SET log_id = excluded.log_id, at = excluded.at`, messageId, logId, now);
+		this.sql.exec(`DELETE FROM reaction_seen WHERE at < ?`, now - 30 * 24 * 3600_000);
 	}
 
 	// The bot's post in ANNOUNCE_ROOM for each published message.

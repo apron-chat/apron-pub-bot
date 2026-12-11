@@ -5,10 +5,10 @@
  * It follows shazow/apron's recipes/bot.md for a webhook bot:
  *
  * - On each scheduled run it signs in with its token, sets its name,
- *   registers its webhook (again, which keeps the endpoint_id), and reads
- *   `history` from where it last read when the webhook does not carry every
- *   record (the trigger `records`), so it still sees reactions on servers
- *   that offer only `mentions`.
+ *   registers its webhook (again, which keeps the endpoint_id) for mentions
+ *   and reactions (`reactions` with ext:push_filters, else `records`), and
+ *   reads `history` from where it last read, for edits, deletes, and
+ *   reactions that no call brought.
  * - It checks each call's signature, answers the endpoint verification, and
  *   answers in the response where it can.
  * - A reaction with the publish emoji publishes the message to the feed,
@@ -30,8 +30,17 @@ import type { FeedRow, Item, Store } from "./store.ts";
 import { escapeHtml, escapeMarkdown, htmlToText, redactUrl, safeUrl, shortHash, truncate } from "./text.ts";
 import { checkSignature, verificationResponse } from "./webhook.ts";
 
-/** The triggers that the bot asks for, of those that the server offers (protocol §4.9.2). */
-const WANTED_TRIGGERS = ["mentions", "records"];
+/**
+ * The triggers that the bot asks for, of those that the server offers
+ * (protocol §4.9.2): `reactions` where offered, else `records`, which
+ * carries reactions too, with every other record of the bot's rooms.
+ */
+function wantedTriggers(offered: readonly string[]): string[] {
+	const triggers = offered.includes("mentions") ? ["mentions"] : [];
+	if (offered.includes("reactions")) triggers.push("reactions");
+	else if (offered.includes("records")) triggers.push("records");
+	return triggers;
+}
 /** Register again at least this often, to see the webhook's state. */
 const REREGISTER_MS = 6 * 3600_000;
 /** Refresh the server's signature keys at most this often (recipes/bot.md step 11). */
@@ -228,8 +237,16 @@ export class PublicistBot {
 			return;
 		}
 		const webhookUrl = `${publicUrl}/apron`;
-		const triggers = WANTED_TRIGGERS.filter((trigger) => offered.triggers.includes(trigger));
-		const unchanged = this.store.get("webhook_url") === webhookUrl && JSON.stringify(this.store.getJson("triggers")) === JSON.stringify(triggers);
+		const triggers = wantedTriggers(offered.triggers);
+		// With ext:push_filters, only changes to the publish emoji, in every public room too; the
+		// server may refuse all_public_rooms, and then each next choice is tried, down to no filter.
+		const filters: (Record<string, unknown> | undefined)[] = [undefined];
+		if (triggers.includes("reactions") && server.capabilities?.includes("ext:push_filters")) {
+			const emojis = [this.config.publishEmoji];
+			filters.unshift({ reactions: { emojis, all_public_rooms: true } }, { reactions: { emojis } });
+		}
+		const wanted = JSON.stringify({ triggers, filters: filters[0] ?? null });
+		const unchanged = this.store.get("webhook_url") === webhookUrl && this.store.get("registration") === wanted;
 		const fresh = this.now() - Number(this.store.get("registered_at") ?? 0) < REREGISTER_MS;
 		if (unchanged && fresh && this.store.get("endpoint_id") && this.store.get("webhook_state") === "on") return;
 		if (!triggers.length) {
@@ -240,10 +257,24 @@ export class PublicistBot {
 		let release!: () => void;
 		this.registering = new Promise<void>((resolve) => (release = resolve));
 		try {
-			const result = await session.request<{ endpoint_id?: string; state?: string; reason?: string }>("push_register", { kind: "webhook", url: webhookUrl, triggers, mode: "full" });
+			let result: { endpoint_id?: string; state?: string; reason?: string } | undefined;
+			let applied: Record<string, unknown> | undefined;
+			for (const [index, filter] of filters.entries()) {
+				try {
+					result = await session.request("push_register", { kind: "webhook", url: webhookUrl, triggers, mode: "full", ...(filter ? { ext: { push_filters: filter } } : {}) });
+					applied = filter;
+					break;
+				} catch (error) {
+					if (!(error instanceof ApronError) || index === filters.length - 1) throw error;
+					this.log(`push filters ${JSON.stringify(filter)} refused: ${error.message}`);
+				}
+			}
+			if (!result) return;
 			// Save the endpoint_id before anything else: the verification can come right away.
 			if (result.endpoint_id) this.store.set("endpoint_id", result.endpoint_id);
 			this.store.set("webhook_url", webhookUrl);
+			this.store.set("registration", wanted);
+			this.store.setJson("push_filters", applied ?? null);
 			this.store.setJson("triggers", triggers);
 			this.store.set("webhook_state", result.state ?? "on");
 			this.store.set("registered_at", String(this.now()));
@@ -518,6 +549,14 @@ export class PublicistBot {
 	}
 
 	private async onReactions(set: ReactionSet, context: Context): Promise<void> {
+		// A record no newer than one already applied for the message: history after a webhook call, or a retried call.
+		const seen = this.store.reactionSeen(set.message_id);
+		if (seen !== undefined && !logIdAfter(set.log_id, seen)) return;
+		await this.applyReactions(set, context);
+		this.store.markReactionSeen(set.message_id, set.log_id, this.now());
+	}
+
+	private async applyReactions(set: ReactionSet, context: Context): Promise<void> {
 		for (const { from, emojis } of set.reactions) {
 			if (from.user_id === context.self.user_id) continue;
 			const has = hasEmoji(emojis, this.config.publishEmoji);

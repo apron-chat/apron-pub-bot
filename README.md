@@ -19,25 +19,26 @@ The bot is a webhook bot, as in Apron's [bot recipe](https://github.com/shazow/a
 - A cron trigger runs every 5 minutes. Each run signs in with the bot's token, sets its name,
   registers the webhook `POST /apron` (registering again keeps the same `endpoint_id`), and
   polls the followed feeds that are due.
-- The server calls the webhook for mentions, and, where the server offers the trigger
-  `records`, for every record in the bot's rooms, reactions included. The bot checks each
-  call's Ed25519 signature, answers the endpoint verification, and answers in the response
-  where it can.
-- Where the server does not offer `records` to bots, as on
-  [apron-server-cloudflare](https://github.com/apron-chat/apron-server-cloudflare) today, each
-  cron run reads `history` from where the bot last read. Reactions then take up to 5 minutes
-  to publish. [apron-server-go](https://github.com/apron-chat/apron-server-go) offers `records`,
-  so publishing there is immediate.
-- Each cron run also lists the server's rooms and reads each public room that the bot has not
-  joined, by its `room_id`, when it changed since the last run. So the bot sees reactions in
-  every public room without joining them. It reads at most 6 history pages a run this way, to
-  stay within the server's read limits; a busy run leaves the rest for the next one.
+- The server calls the webhook for mentions, and for reactions with the trigger `reactions`.
+  Where the server offers [`ext:push_filters`](https://github.com/shazow/apron/blob/main/extensions/ext_push_filters.md),
+  as apron-server-cloudflare and apron-server-go do, the bot asks only for changes to the
+  publish emoji, in every public room too (`all_public_rooms`), so publishing is immediate
+  without joining rooms. A server that refuses `all_public_rooms` gets the emoji filter alone,
+  for the bot's rooms. On a server without `reactions`, the bot asks for `records`, every
+  record of its rooms. The bot checks each call's Ed25519 signature, answers the endpoint
+  verification, and answers in the response where it can.
+- Each cron run also reads `history` from where the bot last read: its joined rooms, then each
+  public room that it has not joined, by its `room_id`, when the room changed since the last
+  run (at most 6 pages a run, to stay within the server's read limits). That brings edits and
+  deletes of published messages, and catches reactions that no call brought, within 5
+  minutes. The bot applies each message's reactions once and in order, whichever way they
+  came first.
 - The bot keeps its state in one Durable Object with SQLite storage: its webhook endpoint,
   where it last read in each room, the published messages, and the followed feeds.
 
 The bot needs no invitation to public rooms. To publish from a private room, add the bot to it
-and set `PUBLISH_PRIVATE`. Threads of rooms that the bot has not joined are not read: add the
-bot to a thread to watch it.
+and set `PUBLISH_PRIVATE`. Without `all_public_rooms`, reactions in threads of rooms that the
+bot has not joined are not seen: add the bot to a thread to watch it.
 
 The feed's title, description, and image come from the server (its `title`, `description`, and
 `avatar`), unless `FEED_TITLE` or `FEED_DESCRIPTION` is set.
@@ -211,7 +212,7 @@ Then put the token in `.dev.vars` (see `.dev.vars.example`) with
 
 ## Limits
 
-- On servers without the trigger `records` for bots, publishing waits for the next cron run.
-- The bot reads unjoined threads only if it joins them, and private rooms only as a member.
+- On servers without the triggers `reactions` or `records` for bots, publishing waits for the next cron run.
+- Private rooms reach the bot only as a member. Without `all_public_rooms`, neither do unjoined threads.
 - Unpublishing cannot reach feed readers that already fetched the item.
 - One Worker serves one Apron server and one feed.

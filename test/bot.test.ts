@@ -196,6 +196,38 @@ describe("publishing by reaction", () => {
 	});
 });
 
+describe("the trigger reactions", () => {
+	const offered = { triggers: ["mentions", "replies", "private", "joined", "records", "reactions"] };
+
+	it("is registered with a filter for the publish emoji in every public room, and without it where refused", async () => {
+		const { apron } = await setup({ PUBLISH_EMOJI: ":publish:" }, { ...offered, before: (apron) => apron.capabilities.push("ext:push_filters") });
+		expect(apron.pushRegistrations).toEqual([
+			{ kind: "webhook", url: "https://bot.test/apron", triggers: ["mentions", "reactions"], mode: "full", ext: { push_filters: { reactions: { emojis: [":publish:"], all_public_rooms: true } } } },
+		]);
+		const { apron: strict, logs } = await setup({}, { ...offered, before: (apron) => (apron.capabilities.push("ext:push_filters"), (apron.denyAllPublicRooms = true)) });
+		expect(strict.pushRegistrations.map((params) => params.ext)).toEqual([{ push_filters: { reactions: { emojis: ["📣"] } } }]);
+		expect(logs.join("\n")).toContain("all_public_rooms is not allowed");
+		const { apron: plain } = await setup({}, offered);
+		expect(plain.pushRegistrations.map((params) => [params.triggers, params.ext])).toEqual([[["mentions", "reactions"], undefined]]);
+	});
+
+	it("applies each reaction once, whether the call or history brings it first", async () => {
+		const { apron, bot } = await setup({ ANNOUNCE_ROOM: "news" }, { ...offered, before: (apron) => apron.addRoom({ room_id: "news" }, ["alice"]) });
+		const message = apron.post("bob", "general", { text: "Once only" });
+		const added = apron.react("alice", message.message_id!, ["📣"]);
+		apron.runResponse(await (await bot.handleWebhook(await apron.recordsCall({ messages: [message], reactions: [added] }))).text());
+		const removed = apron.react("alice", message.message_id!, []);
+		apron.runResponse(await (await bot.handleWebhook(await apron.recordsCall({ reactions: [removed] }))).text());
+		expect(await (await feedXml(bot)).text()).not.toContain("Once only");
+		const before = apron.sent.length;
+		// History reads both records again, and a retried call brings the first again: nothing changes.
+		await bot.tick();
+		apron.runResponse(await (await bot.handleWebhook(await apron.recordsCall({ messages: [message], reactions: [added] }))).text());
+		expect(await (await feedXml(bot)).text()).not.toContain("Once only");
+		expect(apron.sent.slice(before).filter((frame) => frame.method === "reactions" || (frame.method === "message" && frame.user === "pub"))).toEqual([]);
+	});
+});
+
 describe("ANNOUNCE_ROOM", () => {
 	const announcements = (apron: FakeApron) => [...apron.messages.values()].filter((message) => message.room_id === "news" && message.from.user_id === "pub");
 
