@@ -129,6 +129,10 @@ describe("publishing by reaction", () => {
 		expect(await (await feedXml(bot)).text()).not.toContain("Pick me");
 		apron.runResponse(await (await bot.handleWebhook(await apron.recordsCall({ reactions: [apron.react("alice", message.message_id!, [":publish:"])] }))).text());
 		expect(await (await feedXml(bot)).text()).toContain("Pick me");
+		// Bob's reaction does not keep it published once Alice's goes.
+		await bot.handleWebhook(await apron.recordsCall({ reactions: [apron.react("bob", message.message_id!, [":publish:"])] }));
+		await bot.handleWebhook(await apron.recordsCall({ reactions: [apron.react("alice", message.message_id!, [])] }));
+		expect(await (await feedXml(bot)).text()).not.toContain("Pick me");
 	});
 
 	it("reads reactions from history on servers that do not send records to bots", async () => {

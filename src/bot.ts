@@ -353,7 +353,8 @@ export class PublicistBot {
 			if (has && !item) {
 				await this.publish(set, from, context);
 			} else if (has && item && !item.publishers.includes(from.user_id)) {
-				this.store.saveItem({ ...item, publishers: [...item.publishers, from.user_id] });
+				// Only people who may publish keep a message published; others' reactions are ignored.
+				if (await this.hasRole(this.config.publishRoles, from, set.room_id, context)) this.store.saveItem({ ...item, publishers: [...item.publishers, from.user_id] });
 			} else if (!has && item?.publishers.includes(from.user_id)) {
 				const publishers = item.publishers.filter((id) => id !== from.user_id);
 				if (publishers.length) {
