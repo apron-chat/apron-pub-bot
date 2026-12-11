@@ -29,7 +29,9 @@ The bot is a webhook bot, as in Apron's [bot recipe](https://github.com/shazow/a
   verification, and answers in the response where it can.
 - Each cron run also reads `history` from where the bot last read: its joined rooms, then each
   public room that it has not joined, by its `room_id`, when the room changed since the last
-  run (at most 6 pages a run, to stay within the server's read limits). That brings edits and
+  run. A server lists unjoined threads only by their parent, so each run also lists the threads
+  of one public room, in turn, and reads those that changed. It reads at most 6 pages a run, to
+  stay within the server's read limits. That brings edits and
   deletes of published messages, and catches reactions that no call brought, within 5
   minutes. The bot applies each message's reactions once and in order, whichever way they
   came first.
@@ -37,8 +39,9 @@ The bot is a webhook bot, as in Apron's [bot recipe](https://github.com/shazow/a
   where it last read in each room, the published messages, and the followed feeds.
 
 The bot needs no invitation to public rooms. To publish from a private room, add the bot to it
-and set `PUBLISH_PRIVATE`. Without `all_public_rooms`, reactions in threads of rooms that the
-bot has not joined are not seen: add the bot to a thread to watch it.
+and set `PUBLISH_PRIVATE`. Without `all_public_rooms`, the bot sees reactions in a thread
+that it has not joined when it reads the thread, on its parent's turn: with 10 public rooms,
+within 50 minutes.
 
 The feed's title, description, and image come from the server (its `title`, `description`, and
 `avatar`), unless `FEED_TITLE` or `FEED_DESCRIPTION` is set.
@@ -62,8 +65,11 @@ The feed's title, description, and image come from the server (its `title`, `des
 `GET /feed.xml` serves RSS 2.0 with the newest `FEED_MAX_ITEMS` messages, with `ETag` and
 `Last-Modified` for conditional requests. `GET /` is a small page that links to it.
 
-Each item has the message as HTML (Markdown rendered, raw HTML shown as text), and the
-original in elements of the namespace `https://apron.chat/ns/rss/1`:
+By default (`FEED_CONTENT = "link"`), each item carries the message's link, its author and
+its room, and not its text: the title reads "Ada in General", and the link opens the message.
+With `FEED_CONTENT = "full"`, the item also has the message as HTML (Markdown rendered, raw HTML
+shown as text), with a title from its first line. Either way, the item carries elements of the
+namespace `https://apron.chat/ns/rss/1`, and `apron:text` only with `full`:
 
 ```xml
 <apron:message server="wss://chat.example/ws" id="1724803200042"/>
@@ -72,10 +78,12 @@ original in elements of the namespace `https://apron.chat/ns/rss/1`:
 <apron:text format="markdown">The **original** text</apron:text>
 ```
 
-Another Publicist Bot that follows the feed reposts such items as a quote with their author
-and room. Item links open the message with any Apron client
-(`https://link.apron.chat/#server=…&room=…&message=…`). With `ITEM_LINKS` off, the feed leaves
-out the links and the server's address.
+Another Publicist Bot that follows the feed reposts such items with their author, room and
+link, and quotes the text where the feed has it. `ANNOUNCE_ROOM` posts the same.
+
+Item links open the message with any Apron client
+(`https://link.apron.chat/#server=…&room=…&message=…`). With `FEED_CONTENT = "full"` and
+`ITEM_LINKS` off, the feed leaves out the links and the server's address.
 
 ### Private feeds
 
@@ -181,7 +189,8 @@ For a custom emoji, add it to the server first (with `ext:emoji`, such as
 | `FEED_MAX_ITEMS` | `50` | Items in the feed |
 | `FEED_ACCESS` | `public` | `public`, or `private` with `FEED_KEYS` |
 | `FEED_KEYS` | | Secret: `name=key` pairs; keys of at least 16 characters from `A-Za-z0-9_-` |
-| `ITEM_LINKS` | `true` | Link items to the message, with the server's address |
+| `FEED_CONTENT` | `link` | `link`: items carry the message's link, author and room; `full`: its text too |
+| `ITEM_LINKS` | `true` | Link items to the message, with the server's address (`link` needs it) |
 | `FEEDS` | | JSON list of feeds from configuration: `[{"url": "…", "room_id": "…"}]` |
 | `POLL_MIN_MINUTES` | `60` | Shortest time between fetches of one feed (at least 15) |
 | `POLL_MAX_MINUTES` | `1440` | Longest backoff |
@@ -213,6 +222,6 @@ Then put the token in `.dev.vars` (see `.dev.vars.example`) with
 ## Limits
 
 - On servers without the triggers `reactions` or `records` for bots, publishing waits for the next cron run.
-- Private rooms reach the bot only as a member. Without `all_public_rooms`, neither do unjoined threads.
+- Private rooms reach the bot only as a member.
 - Unpublishing cannot reach feed readers that already fetched the item.
 - One Worker serves one Apron server and one feed.

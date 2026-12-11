@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { PublicistBot } from "../src/bot.ts";
+import { formatEntry, PublicistBot } from "../src/bot.ts";
 import type { Env } from "../src/config.ts";
 import { parseFeed } from "../src/rss/parse.ts";
 import { FakeApron, fakeFetch, memoryStore, newSigner, testConfig } from "./helpers.ts";
@@ -228,6 +228,36 @@ describe("the trigger reactions", () => {
 	});
 });
 
+describe("FEED_CONTENT link, the default", () => {
+	it("publishes the message's link, author and room, and not its text, in the feed and the announcement", async () => {
+		const { apron, bot } = await setup({ FEED_CONTENT: undefined, ANNOUNCE_ROOM: "news" }, { triggers: ["mentions"], before: (apron) => apron.addRoom({ room_id: "news" }, ["alice"]) });
+		const message = apron.post("bob", "general", { text: "Secret plans for the garden" });
+		apron.react("alice", message.message_id!, ["📣"]);
+		await bot.tick();
+		const xml = await (await feedXml(bot)).text();
+		const link = `https://link.apron.chat/#server=wss://chat.test/ws&amp;room=general&amp;message=${message.message_id}`;
+		expect(xml).toContain("<title>Bob in General</title>");
+		expect(xml).toContain(`<link>${link}</link>`);
+		expect(xml).toContain('<apron:author id="bob">Bob</apron:author>');
+		expect(xml).not.toContain("Secret plans");
+		expect(xml).not.toContain("apron:text");
+		const announced = [...apron.messages.values()].filter((post) => post.room_id === "news" && post.from.user_id === "pub");
+		expect(announced.map((post) => post.body?.text)).toEqual([`**Bob** in *General*, via [Test Chat](https://bot.test/feed.xml) ([open](https://link.apron.chat/#server=wss://chat.test/ws&room=general&message=${message.message_id}))`]);
+		// Another bot that follows this feed reposts the same line.
+		const entry = (await parseFeed(xml)).entries[0];
+		expect(formatEntry(entry, "Test Chat", "https://bot.test/feed.xml")).toBe(announced[0].body?.text);
+		// An edit changes nothing that the feed or the announcement shows.
+		apron.edit(message.message_id!, { body: { text: "Edited plans" } });
+		apron.sent.length = 0;
+		await bot.tick();
+		expect(apron.sentBy("message")).toEqual([]);
+	});
+
+	it("needs ITEM_LINKS", () => {
+		expect(() => testConfig({ FEED_CONTENT: "link", ITEM_LINKS: "false" })).toThrow("needs ITEM_LINKS");
+	});
+});
+
 describe("ANNOUNCE_ROOM", () => {
 	const announcements = (apron: FakeApron) => [...apron.messages.values()].filter((message) => message.room_id === "news" && message.from.user_id === "pub");
 
@@ -310,6 +340,34 @@ describe("rooms the bot has not joined", () => {
 		const xml = await (await feedXml(bot)).text();
 		expect(xml).toContain("First words");
 		expect(xml).not.toContain("Old news");
+	});
+
+	it("reads unjoined threads, one parent room's a run, in turn", async () => {
+		const { apron, bot } = await setup({}, {
+			triggers: ["mentions"],
+			before: (apron) => {
+				apron.addRoom({ room_id: "lounge", title: "Lounge" }, ["alice", "bob"]);
+				apron.addRoom({ room_id: "t-general", title: "Plans", parent_room_id: "general" }, ["alice", "bob"]);
+				apron.addRoom({ room_id: "t-lounge", title: "Chatter", parent_room_id: "lounge" }, ["alice", "bob"]);
+			},
+		});
+		await bot.tick(); // lounge's turn; general's was the first run's
+		const publish = (roomId: string, text: string) => apron.react("alice", apron.post("bob", roomId, { text }).message_id!, ["📣"]);
+		publish("t-general", "In general's thread");
+		publish("t-lounge", "In lounge's thread");
+		await bot.tick();
+		await bot.tick();
+		let xml = await (await feedXml(bot)).text();
+		expect(xml).toContain("In general's thread");
+		expect(xml).toContain("In lounge's thread");
+		// A thread made since its parent's last turn is read from its start.
+		apron.addRoom({ room_id: "t-new", title: "New", parent_room_id: "lounge" }, ["alice", "bob"]);
+		publish("t-new", "In a new thread");
+		await bot.tick();
+		await bot.tick();
+		xml = await (await feedXml(bot)).text();
+		expect(xml).toContain("In a new thread");
+		expect([...apron.rooms.values()].some((room) => room.members.has("pub") && room.parent_room_id)).toBe(false);
 	});
 
 	it("reads only PUBLISH_ROOMS when set", async () => {

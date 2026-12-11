@@ -28,6 +28,8 @@ export function testConfig(overrides: Partial<Env> = {}): Config {
 		APRON_SERVER: "wss://chat.test/ws",
 		BOT_TOKEN: "bot-token",
 		PUBLIC_URL: "https://bot.test",
+		// Most tests read the text in the feed; the default, link, has its own tests.
+		FEED_CONTENT: "full",
 		...overrides,
 	});
 }
@@ -210,10 +212,10 @@ export class FakeApron {
 			case "room_list": {
 				this.roomListings++;
 				// A private room is listed only to its members; unjoined threads only by room_id (§4.2.1).
-				const rooms = [...this.rooms.values()].filter((room) => (!params.room_id || room.room_id === params.room_id) && (!room.private || room.members.has(userId)));
+				const rooms = [...this.rooms.values()].filter((room) => (!params.room_id || room.room_id === params.room_id) && (!params.parent_room_id || room.parent_room_id === params.parent_room_id) && (!room.private || room.members.has(userId)));
 				const filter = params.filter ?? "all";
 				const joined = rooms.filter((room) => room.members.has(userId)).map((room) => this.roomRecord(room));
-				const notJoined = rooms.filter((room) => !room.members.has(userId) && (params.room_id || !room.parent_room_id)).map((room) => this.roomRecord(room));
+				const notJoined = rooms.filter((room) => !room.members.has(userId) && (params.room_id || params.parent_room_id || !room.parent_room_id)).map((room) => this.roomRecord(room));
 				const users = params.members ? rooms.flatMap((room) => [...room.members]).filter((id) => !params.user_id || id === params.user_id).map((id) => this.users.get(id)) : undefined;
 				return { ...(filter !== "not_joined" ? { joined } : {}), ...(filter !== "joined" ? { not_joined: notJoined } : {}), ...(users ? { users } : {}) };
 			}

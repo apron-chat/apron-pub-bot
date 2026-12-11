@@ -30,6 +30,8 @@ export interface Env {
 	/** Secret: `name=key` pairs for a private feed. */
 	FEED_KEYS?: string;
 	ITEM_LINKS?: string;
+	/** "link" (default): items carry the message's link, author and room; "full": its text too. */
+	FEED_CONTENT?: string;
 
 	FEEDS?: string;
 	POLL_MIN_MINUTES?: string;
@@ -41,6 +43,7 @@ export interface Env {
 }
 
 export type FeedAccess = "public" | "private";
+export type FeedContent = "link" | "full";
 
 export interface FeedKey {
 	name: string;
@@ -73,6 +76,7 @@ export interface Config {
 	feedAccess: FeedAccess;
 	feedKeys: FeedKey[];
 	itemLinks: boolean;
+	feedContent: FeedContent;
 	staticFeeds: StaticFeed[];
 	pollMinMs: number;
 	pollMaxMs: number;
@@ -153,6 +157,10 @@ export function loadConfig(env: Env): Config {
 	const access = (env.FEED_ACCESS ?? "public").trim().toLowerCase();
 	if (access !== "public" && access !== "private") throw new Error("FEED_ACCESS must be public or private");
 	const feedKeys = parseFeedKeys(env.FEED_KEYS);
+	const content = (env.FEED_CONTENT ?? "link").trim().toLowerCase() || "link";
+	if (content !== "link" && content !== "full") throw new Error("FEED_CONTENT must be link or full");
+	const itemLinks = flag(env.ITEM_LINKS, true);
+	if (content === "link" && !itemLinks) throw new Error("FEED_CONTENT link needs ITEM_LINKS: an item would have nothing to show");
 	if (access === "private" && !feedKeys.length) throw new Error("FEED_ACCESS is private, but FEED_KEYS lists no key");
 	return {
 		server,
@@ -172,7 +180,8 @@ export function loadConfig(env: Env): Config {
 		feedMaxItems: integer(env.FEED_MAX_ITEMS, 50, 1, 500),
 		feedAccess: access,
 		feedKeys,
-		itemLinks: flag(env.ITEM_LINKS, true),
+		itemLinks,
+		feedContent: content,
 		staticFeeds: parseStaticFeeds(env.FEEDS),
 		pollMinMs: integer(env.POLL_MIN_MINUTES, 60, 15, 24 * 60) * 60_000,
 		pollMaxMs: integer(env.POLL_MAX_MINUTES, 24 * 60, 60, 7 * 24 * 60) * 60_000,

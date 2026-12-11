@@ -43,6 +43,8 @@ FEED_TITLE = ""
 FEED_DESCRIPTION = ""
 FEED_MAX_ITEMS = "50"
 FEED_ACCESS = "public"
+# "link": items carry the message's link, author and room, not its text; "full": the text too.
+FEED_CONTENT = "link"
 ITEM_LINKS = "true"
 FEEDS = ""
 POLL_MIN_MINUTES = "60"

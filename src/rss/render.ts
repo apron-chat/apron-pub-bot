@@ -26,6 +26,8 @@ export interface FeedMeta {
 	/** Before each message_id in a guid: unique to this bot's feed. */
 	guidPrefix: string;
 	itemLinks: boolean;
+	/** "link": each item carries the message's link, author and room, and not its text. */
+	content: "link" | "full";
 	/** Minutes that a reader may cache the feed. */
 	ttlMinutes: number;
 	generator: string;
@@ -99,12 +101,21 @@ export function renderFeed(meta: FeedMeta, items: readonly Item[], rooms: (roomI
 	if (updated) out.push(`<lastBuildDate>${rfc822(updated)}</lastBuildDate>`);
 	for (const item of items) {
 		const room = rooms(item.room_id);
-		const embeds = JSON.parse(item.embeds) as Embed[];
-		const title = titleFrom(item.text) || embeds[0]?.title || `Message from ${item.author_name ?? item.author_id}`;
-		const html = bodyHtml(item.text, item.format) + embedsHtml(embeds);
+		const author = item.author_name ?? item.author_id;
+		const link = messageLink(meta.server, item.room_id, item.message_id);
+		let title: string;
+		let html: string;
+		if (meta.content === "link") {
+			title = `${author} in ${room?.title ?? item.room_id}`;
+			html = `<p><a href="${escapeHtml(link)}">Open the message</a></p>`;
+		} else {
+			const embeds = JSON.parse(item.embeds) as Embed[];
+			title = titleFrom(item.text) || embeds[0]?.title || `Message from ${author}`;
+			html = bodyHtml(item.text, item.format) + embedsHtml(embeds);
+		}
 		out.push(`<item>`);
 		out.push(`<title>${escapeXml(title)}</title>`);
-		if (meta.itemLinks) out.push(`<link>${escapeXml(messageLink(meta.server, item.room_id, item.message_id))}</link>`);
+		if (meta.itemLinks) out.push(`<link>${escapeXml(link)}</link>`);
 		out.push(`<guid isPermaLink="false">${escapeXml(`${meta.guidPrefix}${item.message_id}`)}</guid>`);
 		out.push(`<pubDate>${rfc822(item.published_at)}</pubDate>`);
 		out.push(`<dc:creator>${escapeXml(item.author_name ?? item.author_id)}</dc:creator>`);
@@ -114,7 +125,7 @@ export function renderFeed(meta: FeedMeta, items: readonly Item[], rooms: (roomI
 		out.push(meta.itemLinks ? `<apron:message server="${escapeXml(meta.server)}" id="${escapeXml(item.message_id)}"/>` : `<apron:message id="${escapeXml(item.message_id)}"/>`);
 		out.push(`<apron:room id="${escapeXml(item.room_id)}">${escapeXml(room?.title ?? item.room_id)}</apron:room>`);
 		out.push(`<apron:author id="${escapeXml(item.author_id)}">${escapeXml(item.author_name ?? item.author_id)}</apron:author>`);
-		out.push(`<apron:text format="${escapeXml(item.format)}">${escapeXml(item.text)}</apron:text>`);
+		if (meta.content === "full") out.push(`<apron:text format="${escapeXml(item.format)}">${escapeXml(item.text)}</apron:text>`);
 		out.push(`</item>`);
 	}
 	out.push(`</channel>`, `</rss>`);

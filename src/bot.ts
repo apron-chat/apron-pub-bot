@@ -333,9 +333,10 @@ export class PublicistBot {
 	 * bot sees reactions in every public room without joining them. Only
 	 * rooms whose `latest_log_id` moved past where the bot last read them are
 	 * read, at most ROOM_PAGES pages a run; the rest wait for the next run.
-	 * Unjoined threads are not listed with their parent (§4.2.1), so they are
-	 * not read: join a thread to watch it. On a webhook call this does not run:
-	 * a call's token reaches only the bot's rooms.
+	 * Unjoined threads are listed only by their parent (§4.2.1), and a listing
+	 * counts against a per-minute allowance, so each run lists the threads of
+	 * one public top-level room, in turn, and reads those that changed. On a
+	 * webhook call this does not run: a call's token reaches only the bot's rooms.
 	 */
 	private async watchRooms(session: Session, self: User): Promise<void> {
 		let listing: { joined?: Room[]; not_joined?: Room[] };
@@ -346,21 +347,57 @@ export class PublicistBot {
 			return;
 		}
 		const listed = [...(listing.joined ?? []), ...(listing.not_joined ?? [])];
-		for (const room of listed) if (room.title !== undefined || room.private !== undefined) this.store.saveRoom(room);
+		const saveRooms = (rooms: Room[]) => {
+			for (const room of rooms) if (room.title !== undefined || room.private !== undefined || room.parent_room_id) this.store.saveRoom(room);
+		};
+		saveRooms(listed);
+		const wanted = (room: Room) => !room.private && (!this.config.publishRooms.length || this.config.publishRooms.includes(room.parent_room_id ?? room.room_id));
+		const joinedIds = new Set((listing.joined ?? []).map((room) => room.room_id));
 		// Rooms first seen now start where the last run's listing ended, so a new room's first records are read; on the first run, at their newest.
 		const previousHead = this.store.get("rooms_head");
 		const cursors = this.store.roomCursors();
-		const watched = (listing.not_joined ?? []).filter((room) => !room.private && !room.parent_room_id && (!this.config.publishRooms.length || this.config.publishRooms.includes(room.room_id)));
-		const watchedIds = new Set(watched.map((room) => room.room_id));
-		// A joined room is read with the rest (catchUp); one gone from the listing is not read.
-		for (const roomId of cursors.keys()) if (!watchedIds.has(roomId)) this.store.deleteRoomCursor(roomId);
+		const watched = (listing.not_joined ?? []).filter((room) => !room.parent_room_id && wanted(room));
+		const start = new Map<string, string | undefined>(watched.map((room) => [room.room_id, previousHead]));
 		let head = previousHead;
-		for (const room of listed) if (room.latest_log_id && (head === undefined || logIdAfter(room.latest_log_id, head))) head = room.latest_log_id;
+		const raise = (rooms: Room[]) => {
+			for (const room of rooms) if (room.latest_log_id && (head === undefined || logIdAfter(room.latest_log_id, head))) head = room.latest_log_id;
+		};
+		raise(listed);
+
+		// This run's turn of threads: those of one public top-level room, joined or not, that the bot has not joined.
+		const parents = listed.filter((room) => !room.parent_room_id && wanted(room)).sort((a, b) => (a.room_id < b.room_id ? -1 : 1));
+		let threadParent: string | undefined;
+		if (parents.length) {
+			const turn = Number(this.store.get("thread_turn") ?? 0) % parents.length;
+			this.store.set("thread_turn", String((turn + 1) % parents.length));
+			threadParent = parents[turn].room_id;
+			try {
+				const result = await session.request<{ not_joined?: Room[] }>("room_list", { parent_room_id: threadParent, filter: "not_joined" });
+				const threads = (result.not_joined ?? []).filter((room) => wanted(room) && !joinedIds.has(room.room_id)).map((room) => ({ ...room, parent_room_id: room.parent_room_id ?? threadParent }));
+				saveRooms(threads);
+				raise(threads);
+				// A thread first seen starts where its parent's threads were last listed.
+				const threadsHead = this.store.get(`threads_head:${threadParent}`);
+				for (const thread of threads) start.set(thread.room_id, threadsHead);
+				watched.push(...threads);
+			} catch (error) {
+				this.log(`room_list of ${threadParent}'s threads failed: ${error instanceof Error ? error.message : String(error)}`);
+				threadParent = undefined;
+			}
+		}
+		const watchedIds = new Set(watched.map((room) => room.room_id));
+		// Joined rooms are read with the rest (catchUp). A top-level room gone from the listing is not read, nor
+		// a thread gone from its parent's; other threads keep their place until their parent's turn.
+		for (const roomId of cursors.keys()) {
+			if (watchedIds.has(roomId)) continue;
+			const parent = this.store.room(roomId)?.parent_room_id;
+			if (joinedIds.has(roomId) || !parent || parent === threadParent) this.store.deleteRoomCursor(roomId);
+		}
 
 		let pages = 0;
 		try {
 			for (const room of watched) {
-				let cursor = cursors.get(room.room_id) ?? previousHead ?? room.latest_log_id;
+				let cursor = cursors.get(room.room_id) ?? start.get(room.room_id) ?? room.latest_log_id;
 				if (cursor === undefined) continue;
 				if (!cursors.has(room.room_id)) this.store.setRoomCursor(room.room_id, cursor);
 				if (!room.latest_log_id || !logIdAfter(room.latest_log_id, cursor)) continue;
@@ -386,7 +423,10 @@ export class PublicistBot {
 			// A room that went away or a read limit: the cursors keep what was read, and the next run goes on.
 			this.log(`reading public rooms stopped: ${error instanceof Error ? error.message : String(error)}`);
 		}
-		if (head !== undefined) this.store.set("rooms_head", head);
+		if (head !== undefined) {
+			this.store.set("rooms_head", head);
+			if (threadParent) this.store.set(`threads_head:${threadParent}`, head);
+		}
 	}
 
 	// Webhook calls
@@ -526,7 +566,8 @@ export class PublicistBot {
 				const updated = { ...item, ...this.itemContent(message), room_id: message.room_id ?? item.room_id, updated_at: this.now() };
 				this.store.saveItem(updated);
 				this.store.bumpFeedVersion(this.now());
-				if (updated.text !== item.text || updated.format !== item.format) await this.announce(updated, context);
+				// With FEED_CONTENT link, the announcement does not hold the text.
+				if (this.config.feedContent === "full" && (updated.text !== item.text || updated.format !== item.format)) await this.announce(updated, context);
 			}
 		}
 		// A new message that mentions the bot is a command.
@@ -628,7 +669,7 @@ export class PublicistBot {
 			{
 				key: item.message_id,
 				link: this.config.itemLinks ? messageLink(this.config.server, item.room_id, item.message_id) : undefined,
-				apron: { text: item.text, format: item.format, author_id: item.author_id, author_name: item.author_name ?? undefined, room_title: room?.title ?? item.room_id },
+				apron: { ...(this.config.feedContent === "full" ? { text: item.text, format: item.format } : {}), author_id: item.author_id, author_name: item.author_name ?? undefined, room_title: room?.title ?? item.room_id },
 			},
 			this.feedTitle(),
 			this.config.feedAccess === "public" && publicUrl ? `${publicUrl}/feed.xml` : undefined,
@@ -952,6 +993,7 @@ export class PublicistBot {
 			server: this.config.server,
 			guidPrefix: `${base}/#`,
 			itemLinks: this.config.itemLinks,
+			content: this.config.feedContent,
 			ttlMinutes: 30,
 			generator: this.config.userAgent,
 		};
@@ -1035,14 +1077,16 @@ export function formatEntry(entry: FeedEntry, feedName: string, rawFeedLink?: st
 	entry = { ...entry, link: entry.link && markdownUrl(entry.link) };
 	const source = feedLink ? `[${escapeMarkdown(feedName)}](${feedLink})` : `**${escapeMarkdown(feedName)}**`;
 	const apron = entry.apron;
-	if (apron?.text) {
+	// An Apron message: its author and room, and its text where the feed carries it (FEED_CONTENT full).
+	if (apron?.text || apron?.author_name || apron?.author_id) {
 		const who = escapeMarkdown(apron.author_name ?? apron.author_id ?? entry.author ?? "Someone");
 		const where = apron.room_title ? ` in *${escapeMarkdown(apron.room_title)}*` : "";
+		const link = entry.link ? ` ([open](${entry.link}))` : "";
+		if (!apron.text) return `**${who}**${where}, via ${source}${link}`;
 		const quoted = truncate(apron.text, 1500)
 			.split("\n")
 			.map((line) => `> ${apron.format === "markdown" ? line : escapeMarkdown(line)}`)
 			.join("\n");
-		const link = entry.link ? ` ([open](${entry.link}))` : "";
 		return `**${who}**${where}, via ${source}${link}:\n${quoted}`;
 	}
 	const title = entry.title ? escapeMarkdown(entry.title) : "New entry";

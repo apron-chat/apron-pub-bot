@@ -54,6 +54,8 @@ FEED_DESCRIPTION = ""
 FEED_MAX_ITEMS = "50"
 # "public", or "private" with the FEED_KEYS secret (name=key pairs).
 FEED_ACCESS = "public"
+# "link": items carry the message's link, author and room, not its text; "full": the text too.
+FEED_CONTENT = "link"
 ITEM_LINKS = "true"
 
 # Feeds to post, as JSON: [{"url": "https://example.com/feed.xml", "room_id": "general"}]
