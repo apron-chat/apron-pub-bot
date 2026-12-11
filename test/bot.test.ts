@@ -9,9 +9,10 @@ const RSS = (items: { guid: string; title: string }[]) => `<?xml version="1.0"?>
 ${items.map((item) => `<item><guid>${item.guid}</guid><title>${item.title}</title><link>https://blog.test/${item.guid}</link><description>About ${item.title}</description></item>`).join("\n")}
 </channel></rss>`;
 
-async function setup(env: Partial<Env> = {}, options: { triggers?: string[]; fetcher?: typeof fetch } = {}) {
+async function setup(env: Partial<Env> = {}, options: { triggers?: string[]; fetcher?: typeof fetch; before?: (apron: FakeApron) => void } = {}) {
 	const apron = new FakeApron(await newSigner());
 	if (options.triggers) apron.triggers = options.triggers;
+	options.before?.(apron);
 	const store = memoryStore();
 	const logs: string[] = [];
 	const bot = new PublicistBot({ config: testConfig(env), store, sockets: apron.sockets, fetcher: options.fetcher, log: (line) => logs.push(line), random: () => 0.5 });
@@ -33,6 +34,39 @@ describe("registration", () => {
 		expect(apron.users.get("pub")!.name).toBe("Publicist Bot");
 		expect(apron.pushRegistrations).toEqual([{ kind: "webhook", url: "https://bot.test/apron", triggers: ["mentions", "records"], mode: "full" }]);
 		expect(store.get("endpoint_id")).toBe("wh_test1");
+	});
+
+	it("keeps a name given in chat unless BOT_NAME is set", async () => {
+		const { apron, bot } = await setup();
+		apron.users.set("pub", { ...apron.users.get("pub")!, name: "Herald" });
+		await bot.tick();
+		expect(apron.sentBy("me")).toEqual([]);
+		const { apron: other } = await setup({ BOT_NAME: "Town Crier" });
+		expect(other.users.get("pub")!.name).toBe("Town Crier");
+	});
+
+	it("without PUBLIC_URL, learns its address from the first visit and registers then", async () => {
+		const apron = new FakeApron(await newSigner());
+		const store = memoryStore();
+		const logs: string[] = [];
+		const bot = new PublicistBot({ config: testConfig({ PUBLIC_URL: "" }), store, sockets: apron.sockets, log: (line) => logs.push(line) });
+		await bot.tick();
+		expect(apron.pushRegistrations).toEqual([]);
+		expect(logs.join("\n")).toContain("open the Worker's URL once");
+		// Reactions are still read from history meanwhile.
+		const message = apron.post("bob", "general", { text: "Before the webhook" });
+		apron.react("alice", message.message_id!, ["📣"]);
+		await bot.tick();
+		expect(store.item(message.message_id!)).toBeDefined();
+		// Not an https origin: not learned.
+		bot.serveIndex(new Request("http://pub.example/"));
+		expect(bot.publicUrl()).toBeUndefined();
+		const page = await bot.serveIndex(new Request("https://pub.example/")).text();
+		expect(page).toContain("https://pub.example/feed.xml");
+		bot.serveIndex(new Request("https://other.example/"));
+		expect(bot.publicUrl()).toBe("https://pub.example");
+		await bot.tick();
+		expect(apron.pushRegistrations.at(-1).url).toBe("https://pub.example/apron");
 	});
 
 	it("answers the endpoint verification", async () => {
@@ -162,6 +196,59 @@ describe("publishing by reaction", () => {
 	});
 });
 
+describe("rooms the bot has not joined", () => {
+	it("reads public rooms by room_id, so reactions there publish without joining", async () => {
+		const { apron, bot } = await setup();
+		apron.addRoom({ room_id: "lounge", title: "Lounge" }, ["alice", "bob"]);
+		apron.addRoom({ room_id: "hideout", title: "Hideout", private: true }, ["alice", "bob"]);
+		await bot.tick();
+		const message = apron.post("bob", "lounge", { text: "Said in the lounge" });
+		apron.react("alice", message.message_id!, ["📣"]);
+		const hidden = apron.post("bob", "hideout", { text: "Said in the hideout" });
+		apron.react("alice", hidden.message_id!, ["📣"]);
+		apron.sent.length = 0;
+		await bot.tick();
+		const xml = await (await feedXml(bot)).text();
+		expect(xml).toContain("Said in the lounge");
+		expect(xml).not.toContain("Said in the hideout");
+		expect(apron.sentBy("reactions").map((frame) => frame.params)).toEqual([{ message_id: message.message_id, emojis: ["✅"] }]);
+		expect(apron.rooms.get("lounge")!.members.has("pub")).toBe(false);
+		// The next run reads the bot's own ✅, and the one after reads nothing: no room changed.
+		await bot.tick();
+		apron.sent.length = 0;
+		await bot.tick();
+		expect(apron.sentBy("history").filter((frame) => frame.params.room_id)).toEqual([]);
+		expect(apron.sentBy("reactions")).toEqual([]);
+	});
+
+	it("reads a room made since the last run from its start, and an old room from now on", async () => {
+		// Made before the bot first listed rooms: what came before is not acted on.
+		const { apron, bot } = await setup({}, {
+			before: (apron) => {
+				apron.addRoom({ room_id: "old" }, ["alice", "bob"]);
+				apron.react("alice", apron.post("bob", "old", { text: "Old news" }).message_id!, ["📣"]);
+			},
+		});
+		apron.addRoom({ room_id: "new" }, ["alice", "bob"]);
+		const message = apron.post("bob", "new", { text: "First words" });
+		apron.react("alice", message.message_id!, ["📣"]);
+		await bot.tick();
+		const xml = await (await feedXml(bot)).text();
+		expect(xml).toContain("First words");
+		expect(xml).not.toContain("Old news");
+	});
+
+	it("reads only PUBLISH_ROOMS when set", async () => {
+		const { apron, bot } = await setup({ PUBLISH_ROOMS: "general" });
+		apron.addRoom({ room_id: "lounge" }, ["alice", "bob"]);
+		await bot.tick();
+		apron.post("bob", "lounge", { text: "Elsewhere" });
+		apron.sent.length = 0;
+		await bot.tick();
+		expect(apron.sentBy("history").filter((frame) => frame.params.room_id)).toEqual([]);
+	});
+});
+
 describe("recovery", () => {
 	it("publishes the newest snapshot of a message that was edited before the reaction", async () => {
 		const { apron, bot } = await setup();
@@ -210,6 +297,22 @@ describe("feed title", () => {
 		expect(await (await feedXml(bot)).text()).toContain("<title>chat.test</title>");
 		const { bot: named } = await setup({ FEED_TITLE: "Our picks" });
 		expect(await (await feedXml(named)).text()).toContain("<title>Our picks</title>");
+	});
+
+	it("takes its description and image from the server", async () => {
+		const { apron, bot } = await setup();
+		apron.description = "Talk about **gardens** & [seeds](https://seeds.test)";
+		apron.avatar = "https://chat.test/icon.png";
+		await bot.tick();
+		const xml = await (await feedXml(bot)).text();
+		expect(xml).toContain("<description>Talk about gardens &amp; seeds</description>");
+		expect(xml).toContain("<image><url>https://chat.test/icon.png</url><title>Test Chat</title><link>https://bot.test/</link></image>");
+		// Only https images; FEED_DESCRIPTION wins.
+		apron.avatar = "data:image/png;base64,AAAA";
+		await bot.tick();
+		expect(await (await feedXml(bot)).text()).not.toContain("<image>");
+		const { bot: described } = await setup({ FEED_DESCRIPTION: "Our garden" }, { before: (apron) => (apron.description = "Ignored") });
+		expect(await (await feedXml(described)).text()).toContain("<description>Our garden</description>");
 	});
 });
 

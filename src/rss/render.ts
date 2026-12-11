@@ -20,6 +20,8 @@ export interface FeedMeta {
 	link: string;
 	/** The feed's own URL, without a key. */
 	selfUrl: string;
+	/** An https image for the feed: the server's avatar. */
+	image?: string;
 	server: string;
 	/** Before each message_id in a guid: unique to this bot's feed. */
 	guidPrefix: string;
@@ -93,6 +95,7 @@ export function renderFeed(meta: FeedMeta, items: readonly Item[], rooms: (roomI
 		`<generator>${escapeXml(meta.generator)}</generator>`,
 		`<ttl>${meta.ttlMinutes}</ttl>`,
 	];
+	if (meta.image) out.push(`<image><url>${escapeXml(meta.image)}</url><title>${escapeXml(meta.title)}</title><link>${escapeXml(meta.link)}</link></image>`);
 	if (updated) out.push(`<lastBuildDate>${rfc822(updated)}</lastBuildDate>`);
 	for (const item of items) {
 		const room = rooms(item.room_id);

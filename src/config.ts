@@ -6,12 +6,12 @@
 export interface Env {
 	BOT: DurableObjectNamespace;
 
-	/** The Apron server's address (protocol §1), such as `wss://chat.example/ws`. */
+	/** The Apron server's address (protocol §1), such as `wss://chat.example/ws`, or its host alone. */
 	APRON_SERVER: string;
 	/** Secret: the bot account's bearer token (protocol §3.2.1). */
 	BOT_TOKEN: string;
-	/** This Worker's public origin, such as `https://pub-bot.example.workers.dev`. */
-	PUBLIC_URL: string;
+	/** This Worker's public origin, such as `https://pub-bot.example.workers.dev`. Absent: learned from the first visit (bot.ts). */
+	PUBLIC_URL?: string;
 
 	BOT_NAME?: string;
 	PUBLISH_EMOJI?: string;
@@ -53,9 +53,10 @@ export interface StaticFeed {
 export interface Config {
 	server: string;
 	token: string;
-	publicUrl: string;
-	webhookUrl: string;
-	botName: string;
+	/** Absent: the origin of the Worker's first visit (bot.ts publicUrl). */
+	publicUrl?: string;
+	/** Absent: DEFAULT_BOT_NAME, for an account without a name of its own (bot.ts). */
+	botName?: string;
 	publishEmoji: string;
 	confirmEmoji: string;
 	publishRooms: string[];
@@ -116,15 +117,36 @@ function parseStaticFeeds(raw: string | undefined): StaticFeed[] {
 	});
 }
 
+/**
+ * APRON_SERVER as a WebSocket address: `server.apron.chat` and
+ * `https://server.apron.chat` both mean `wss://server.apron.chat/`
+ * (`http://` means `ws://`, which needs ALLOW_INSECURE).
+ */
+export function serverAddress(raw: string): string {
+	let address = raw.trim();
+	if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(address)) address = `wss://${address}`;
+	address = address.replace(/^https:\/\//i, "wss://").replace(/^http:\/\//i, "ws://");
+	try {
+		const url = new URL(address);
+		return url.pathname === "" ? `${url.origin}/` : url.toString();
+	} catch {
+		return address;
+	}
+}
+
+/** Whether a URL can be the bot's public origin: https (http only with ALLOW_INSECURE). */
+export function isPublicOrigin(url: string, allowInsecure: boolean): boolean {
+	return /^https:\/\/[^/]+$/.test(url) || (allowInsecure && /^http:\/\/[^/]+$/.test(url));
+}
+
 export function loadConfig(env: Env): Config {
 	const allowInsecure = flag(env.ALLOW_INSECURE, false);
 	if (!env.APRON_SERVER) throw new Error("APRON_SERVER is not set");
 	if (!env.BOT_TOKEN) throw new Error("BOT_TOKEN is not set");
-	if (!env.PUBLIC_URL) throw new Error("PUBLIC_URL is not set");
-	const server = env.APRON_SERVER.trim();
+	const server = serverAddress(env.APRON_SERVER);
 	if (!/^wss:\/\//.test(server) && !(allowInsecure && /^ws:\/\//.test(server))) throw new Error("APRON_SERVER must be a wss:// address");
-	const publicUrl = env.PUBLIC_URL.trim().replace(/\/+$/, "");
-	if (!/^https:\/\//.test(publicUrl) && !(allowInsecure && /^http:\/\//.test(publicUrl))) throw new Error("PUBLIC_URL must be an https:// origin");
+	const publicUrl = env.PUBLIC_URL?.trim().replace(/\/+$/, "") || undefined;
+	if (publicUrl && !isPublicOrigin(publicUrl, allowInsecure)) throw new Error("PUBLIC_URL must be an https:// origin");
 	const access = (env.FEED_ACCESS ?? "public").trim().toLowerCase();
 	if (access !== "public" && access !== "private") throw new Error("FEED_ACCESS must be public or private");
 	const feedKeys = parseFeedKeys(env.FEED_KEYS);
@@ -133,8 +155,7 @@ export function loadConfig(env: Env): Config {
 		server,
 		token: env.BOT_TOKEN.trim(),
 		publicUrl,
-		webhookUrl: `${publicUrl}/apron`,
-		botName: env.BOT_NAME?.trim() || DEFAULT_BOT_NAME,
+		botName: env.BOT_NAME?.trim() || undefined,
 		publishEmoji: env.PUBLISH_EMOJI?.trim() || "📣",
 		confirmEmoji: env.CONFIRM_EMOJI?.trim() || "✅",
 		publishRooms: list(env.PUBLISH_ROOMS),

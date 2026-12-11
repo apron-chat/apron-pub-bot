@@ -69,7 +69,10 @@ export class FakeApron {
 	endpointId = "wh_test1";
 	pushRegistrations: any[] = [];
 	historyAcrossRooms = true;
+	roomListings = 0;
 	title: string | undefined = "Test Chat";
+	description: string | undefined;
+	avatar: string | undefined;
 
 	constructor(public signer: Signer) {
 		this.addUser({ user_id: "pub", name: "pub", roles: ["bot"] }, "bot-token");
@@ -85,7 +88,7 @@ export class FakeApron {
 	}
 
 	addRoom(room: Room, members: string[]): void {
-		this.rooms.set(room.room_id, { ...room, members: new Set(members) });
+		this.rooms.set(room.room_id, { ...room, latest_log_id: this.nextLog(), members: new Set(members) });
 	}
 
 	nextLog(): string {
@@ -117,9 +120,11 @@ export class FakeApron {
 		return record;
 	}
 
+	/** The room as listed: its latest_log_id is its newest record's. */
 	roomRecord(room: Room & { members?: Set<string> }): Room {
 		const { members: _members, ...rest } = room;
-		return { ...rest, latest_log_id: String(this.logId) };
+		const latest = this.records.filter(({ record }) => record.room_id === room.room_id).at(-1)?.record.log_id;
+		return { ...rest, latest_log_id: latest ?? room.latest_log_id };
 	}
 
 	/** A signed webhook call to the bot, as a Request. */
@@ -183,7 +188,7 @@ export class FakeApron {
 				}
 			},
 		};
-		emit({ method: "server", params: { apron: 11, title: this.title, auth: ["token"], capabilities: ["rooms", "history", "reactions"], push: { webhook: { signature_keys: [this.signer.publicText], triggers: this.triggers, modes: ["full", "thin"] } } } });
+		emit({ method: "server", params: { apron: 11, title: this.title, description: this.description, avatar: this.avatar, auth: ["token"], capabilities: ["rooms", "history", "reactions"], push: { webhook: { signature_keys: [this.signer.publicText], triggers: this.triggers, modes: ["full", "thin"] } } } });
 		return socket;
 	};
 
@@ -199,13 +204,19 @@ export class FakeApron {
 				this.pushRegistrations.push(params);
 				return { endpoint_id: this.endpointId, state: "verifying" };
 			case "room_list": {
-				const rooms = [...this.rooms.values()].filter((room) => !params.room_id || room.room_id === params.room_id);
+				this.roomListings++;
+				// A private room is listed only to its members; unjoined threads only by room_id (§4.2.1).
+				const rooms = [...this.rooms.values()].filter((room) => (!params.room_id || room.room_id === params.room_id) && (!room.private || room.members.has(userId)));
+				const filter = params.filter ?? "all";
 				const joined = rooms.filter((room) => room.members.has(userId)).map((room) => this.roomRecord(room));
+				const notJoined = rooms.filter((room) => !room.members.has(userId) && (params.room_id || !room.parent_room_id)).map((room) => this.roomRecord(room));
 				const users = params.members ? rooms.flatMap((room) => [...room.members]).filter((id) => !params.user_id || id === params.user_id).map((id) => this.users.get(id)) : undefined;
-				return { joined, ...(users ? { users } : {}) };
+				return { ...(filter !== "not_joined" ? { joined } : {}), ...(filter !== "joined" ? { not_joined: notJoined } : {}), ...(users ? { users } : {}) };
 			}
 			case "history": {
 				if (!params.room_id && !this.historyAcrossRooms) throw Object.assign(new Error("Unsupported"), { code: -32601 });
+				const room = params.room_id ? this.rooms.get(params.room_id) : undefined;
+				if (params.room_id && (!room || (room.private && !room.members.has(userId)))) throw Object.assign(new Error("Unknown room"), { code: -32602 });
 				const joined = new Set([...this.rooms.values()].filter((room) => room.members.has(userId)).map((room) => room.room_id));
 				const inScope = this.records.filter(({ record }) => (params.room_id ? record.room_id === params.room_id : joined.has(record.room_id!)));
 				const bounded = inScope.filter(({ record }) => (!params.after || Number(record.log_id) >= Number(params.after)) && (!params.before || Number(record.log_id) <= Number(params.before)));

@@ -30,7 +30,7 @@ export class PublicistBot extends DurableObject<Env> {
 		const path = new URL(request.url).pathname;
 		if (path === "/apron") return bot.handleWebhook(request);
 		if (FEED_PATHS.has(path)) return bot.serveFeed(request);
-		if (path === "/") return bot.serveIndex();
+		if (path === "/") return bot.serveIndex(request);
 		return new Response("Not found", { status: 404 });
 	}
 

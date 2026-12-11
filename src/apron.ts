@@ -80,6 +80,9 @@ export interface ServerFrame {
 	apron: number;
 	auth: string[];
 	title?: string;
+	/** CommonMark (§3.1). */
+	description?: string;
+	avatar?: string;
 	capabilities?: string[];
 	push?: { webhook?: { signature_keys: string[]; triggers: string[]; modes?: string[] } };
 }

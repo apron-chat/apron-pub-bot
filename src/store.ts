@@ -45,6 +45,7 @@ const SCHEMA = [
 	`CREATE TABLE IF NOT EXISTS feed_seen (feed_id INTEGER NOT NULL, key TEXT NOT NULL, seen_at INTEGER NOT NULL, PRIMARY KEY (feed_id, key))`,
 	`CREATE TABLE IF NOT EXISTS handled (message_id TEXT PRIMARY KEY, at INTEGER NOT NULL)`,
 	`CREATE TABLE IF NOT EXISTS reconcile (message_id TEXT PRIMARY KEY, at INTEGER NOT NULL)`,
+	`CREATE TABLE IF NOT EXISTS room_cursors (room_id TEXT PRIMARY KEY, log_id TEXT NOT NULL)`,
 ];
 
 export interface Item {
@@ -230,5 +231,19 @@ export class Store {
 		const ids = this.sql.exec(`SELECT message_id FROM reconcile ORDER BY at LIMIT ?`, limit).toArray().map((row) => String(row.message_id));
 		for (const id of ids) this.sql.exec(`DELETE FROM reconcile WHERE message_id = ?`, id);
 		return ids;
+	}
+
+	// Where the bot last read each public room that it has not joined.
+
+	roomCursors(): Map<string, string> {
+		return new Map(this.sql.exec(`SELECT room_id, log_id FROM room_cursors`).toArray().map((row) => [String(row.room_id), String(row.log_id)]));
+	}
+
+	setRoomCursor(roomId: string, logId: string): void {
+		this.sql.exec(`INSERT INTO room_cursors (room_id, log_id) VALUES (?, ?) ON CONFLICT (room_id) DO UPDATE SET log_id = excluded.log_id`, roomId, logId);
+	}
+
+	deleteRoomCursor(roomId: string): void {
+		this.sql.exec(`DELETE FROM room_cursors WHERE room_id = ?`, roomId);
 	}
 }

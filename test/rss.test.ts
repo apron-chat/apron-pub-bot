@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { formatEntry } from "../src/bot.ts";
 import { parseCommand } from "../src/commands.ts";
+import { serverAddress } from "../src/config.ts";
 import { parseFeed } from "../src/rss/parse.ts";
 import { nextPoll, pollFeed, type PollState } from "../src/rss/poll.ts";
 import { bodyHtml } from "../src/rss/render.ts";
@@ -108,6 +109,15 @@ describe("commands", () => {
 		expect(parseCommand("@pub feed url", "pub")).toEqual({ kind: "published" });
 		expect(parseCommand("@pub what?", "pub")).toEqual({ kind: "help" });
 		expect(parseCommand("@pub feed add https://x.test/@pub/f.xml", "pub")).toEqual({ kind: "feed_add", url: "https://x.test/@pub/f.xml", roomId: undefined });
+	});
+});
+
+describe("config", () => {
+	it("takes APRON_SERVER as a host or an https address", () => {
+		expect(serverAddress("server.apron.chat")).toBe("wss://server.apron.chat/");
+		expect(serverAddress(" https://server.apron.chat ")).toBe("wss://server.apron.chat/");
+		expect(serverAddress("wss://chat.test/ws")).toBe("wss://chat.test/ws");
+		expect(serverAddress("http://127.0.0.1:8080/ws")).toBe("ws://127.0.0.1:8080/ws");
 	});
 });
 

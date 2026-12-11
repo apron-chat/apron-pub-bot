@@ -27,7 +27,8 @@ new_sqlite_classes = ["PublicistBot"]
 [vars]
 APRON_SERVER = "wss://server.apron.chat/"
 PUBLIC_URL = "https://feed.server.apron.chat"
-BOT_NAME = "Publicist Bot"
+# Empty: "Publicist Bot" until an admin renames the account in chat.
+BOT_NAME = ""
 PUBLISH_EMOJI = "📣"
 CONFIRM_EMOJI = "✅"
 PUBLISH_ROOMS = ""

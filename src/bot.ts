@@ -21,13 +21,13 @@
 
 import { ApronError, hasEmoji, sameAddress, logIdAfter, nextLogId, type HistoryResult, type Message, type ReactionSet, type Records, type Room, type ServerFrame, type SocketFactory, type User, type WebhookParams } from "./apron.ts";
 import { helpText, parseCommand, type Command } from "./commands.ts";
-import type { Config } from "./config.ts";
+import { DEFAULT_BOT_NAME, isPublicOrigin, type Config } from "./config.ts";
 import { feedRequest, pollFeed, type PollOutcome } from "./rss/poll.ts";
-import { renderFeed, type FeedMeta } from "./rss/render.ts";
+import { bodyHtml, renderFeed, type FeedMeta } from "./rss/render.ts";
 import type { FeedEntry } from "./rss/parse.ts";
 import { Session } from "./session.ts";
 import type { FeedRow, Item, Store } from "./store.ts";
-import { escapeHtml, escapeMarkdown, redactUrl, shortHash, truncate } from "./text.ts";
+import { escapeHtml, escapeMarkdown, htmlToText, redactUrl, safeUrl, shortHash, truncate } from "./text.ts";
 import { checkSignature, verificationResponse } from "./webhook.ts";
 
 /** The triggers that the bot asks for, of those that the server offers (protocol §4.9.2). */
@@ -39,6 +39,12 @@ const KEY_REFRESH_MS = 60_000;
 /** History pages that one run reads at most, so one run stays short. */
 const HISTORY_PAGES = 10;
 const HISTORY_LIMIT = 200;
+/**
+ * History pages that one run reads at most from public rooms the bot has not
+ * joined. With the joined rooms' page, it stays under a server's per-minute
+ * history allowance (apron-server-cloudflare's free plan: 10 a minute).
+ */
+const ROOM_PAGES = 6;
 /** Feeds that one run polls at most: a Worker has a few dozen subrequests. */
 const FEEDS_PER_RUN = 5;
 /** Feeds the bot follows at most. */
@@ -120,13 +126,15 @@ export class PublicistBot {
 				const you = conn.you!;
 				this.store.setJson("you", you);
 				this.saveKeys(server);
-				if (you.name !== this.config.botName) await conn.request("me", { name: this.config.botName });
+				const name = this.nameToSet(you);
+				if (name) await conn.request("me", { name });
 				await this.register(session, server);
 				// With `records`, calls keep the read position current and this reads nothing; it catches up
 				// what a call left behind. Without it, this is how the bot sees reactions.
 				await this.catchUp(session, you);
+				await this.watchRooms(session, you);
 				// The newest server frame: a server MAY send one after sign-in, with more in it (§3.1).
-				this.saveServerTitle(conn.server ?? server);
+				this.saveServerInfo(conn.server ?? server);
 				this.reconcile(session);
 				await session.finish();
 			} finally {
@@ -144,8 +152,40 @@ export class PublicistBot {
 		}
 	}
 
-	private saveServerTitle(server: ServerFrame): void {
+	/**
+	 * BOT_NAME when it is set, so the config decides. Without it, the
+	 * default name only for an account without one of its own (none, or its
+	 * user_id), so a name given in chat stays.
+	 */
+	private nameToSet(you: User): string | undefined {
+		if (this.config.botName) return you.name === this.config.botName ? undefined : this.config.botName;
+		return !you.name?.trim() || you.name === you.user_id ? DEFAULT_BOT_NAME : undefined;
+	}
+
+	/** What the feed shows of the server, unless FEED_TITLE and FEED_DESCRIPTION say otherwise (§3.1). */
+	private saveServerInfo(server: ServerFrame): void {
 		this.store.set("server_title", server.title?.trim() || undefined);
+		this.store.set("server_description", server.description?.trim() || undefined);
+		const avatar = server.avatar && safeUrl(server.avatar);
+		this.store.set("server_avatar", avatar?.startsWith("https:") ? avatar : undefined);
+	}
+
+	/** PUBLIC_URL, else the origin that the Worker was first visited at. */
+	publicUrl(): string | undefined {
+		return this.config.publicUrl ?? this.store.get("public_url");
+	}
+
+	/**
+	 * Without PUBLIC_URL, the first visit to the Worker's page or feed tells
+	 * the bot its origin, which it keeps: only hosts routed to the Worker
+	 * reach it. The next run registers the webhook there.
+	 */
+	learnPublicUrl(request: Request): void {
+		if (this.publicUrl()) return;
+		const origin = new URL(request.url).origin;
+		if (!isPublicOrigin(origin, this.config.allowInsecure)) return;
+		this.store.set("public_url", origin);
+		this.log(`public URL is ${origin}, from the first visit; set PUBLIC_URL to change it`);
 	}
 
 	/** FEED_TITLE, else the server's title, else its host. */
@@ -160,8 +200,12 @@ export class PublicistBot {
 		}
 	}
 
+	/** FEED_DESCRIPTION, else the server's description as plain text, else a sentence with the feed's title. */
 	feedDescription(): string {
-		return this.config.feedDescription ?? `Messages picked for publishing on ${this.feedTitle()}`;
+		if (this.config.feedDescription) return this.config.feedDescription;
+		const described = this.store.get("server_description");
+		const text = described && truncate(htmlToText(bodyHtml(described, "markdown")), 500);
+		return text || `Messages picked for publishing on ${this.feedTitle()}`;
 	}
 
 	private saveKeys(server: ServerFrame): void {
@@ -177,8 +221,15 @@ export class PublicistBot {
 			this.store.setJson("triggers", []);
 			return;
 		}
+		const publicUrl = this.publicUrl();
+		if (!publicUrl) {
+			// Reading history still sees reactions and commands in the meantime.
+			this.log("no webhook yet: set PUBLIC_URL, or open the Worker's URL once so the bot learns it");
+			return;
+		}
+		const webhookUrl = `${publicUrl}/apron`;
 		const triggers = WANTED_TRIGGERS.filter((trigger) => offered.triggers.includes(trigger));
-		const unchanged = this.store.get("webhook_url") === this.config.webhookUrl && JSON.stringify(this.store.getJson("triggers")) === JSON.stringify(triggers);
+		const unchanged = this.store.get("webhook_url") === webhookUrl && JSON.stringify(this.store.getJson("triggers")) === JSON.stringify(triggers);
 		const fresh = this.now() - Number(this.store.get("registered_at") ?? 0) < REREGISTER_MS;
 		if (unchanged && fresh && this.store.get("endpoint_id") && this.store.get("webhook_state") === "on") return;
 		if (!triggers.length) {
@@ -189,10 +240,10 @@ export class PublicistBot {
 		let release!: () => void;
 		this.registering = new Promise<void>((resolve) => (release = resolve));
 		try {
-			const result = await session.request<{ endpoint_id?: string; state?: string; reason?: string }>("push_register", { kind: "webhook", url: this.config.webhookUrl, triggers, mode: "full" });
+			const result = await session.request<{ endpoint_id?: string; state?: string; reason?: string }>("push_register", { kind: "webhook", url: webhookUrl, triggers, mode: "full" });
 			// Save the endpoint_id before anything else: the verification can come right away.
 			if (result.endpoint_id) this.store.set("endpoint_id", result.endpoint_id);
-			this.store.set("webhook_url", this.config.webhookUrl);
+			this.store.set("webhook_url", webhookUrl);
 			this.store.setJson("triggers", triggers);
 			this.store.set("webhook_state", result.state ?? "on");
 			this.store.set("registered_at", String(this.now()));
@@ -242,6 +293,69 @@ export class PublicistBot {
 			after = nextLogId(result.last_log_id);
 		}
 		return false;
+	}
+
+	/**
+	 * Reads the public rooms that the bot has not joined, each by its room_id,
+	 * since `history` without one reads only joined rooms (§4.3), and any
+	 * non-private room's log can be read without joining it (§4.3.1). So the
+	 * bot sees reactions in every public room without joining them. Only
+	 * rooms whose `latest_log_id` moved past where the bot last read them are
+	 * read, at most ROOM_PAGES pages a run; the rest wait for the next run.
+	 * Unjoined threads are not listed with their parent (§4.2.1), so they are
+	 * not read: join a thread to watch it. On a webhook call this does not run:
+	 * a call's token reaches only the bot's rooms.
+	 */
+	private async watchRooms(session: Session, self: User): Promise<void> {
+		let listing: { joined?: Room[]; not_joined?: Room[] };
+		try {
+			listing = await session.request("room_list", { filter: "all" });
+		} catch (error) {
+			if (!(error instanceof ApronError && error.code === -32601)) this.log(`room_list failed: ${error instanceof Error ? error.message : String(error)}`);
+			return;
+		}
+		const listed = [...(listing.joined ?? []), ...(listing.not_joined ?? [])];
+		for (const room of listed) if (room.title !== undefined || room.private !== undefined) this.store.saveRoom(room);
+		// Rooms first seen now start where the last run's listing ended, so a new room's first records are read; on the first run, at their newest.
+		const previousHead = this.store.get("rooms_head");
+		const cursors = this.store.roomCursors();
+		const watched = (listing.not_joined ?? []).filter((room) => !room.private && !room.parent_room_id && (!this.config.publishRooms.length || this.config.publishRooms.includes(room.room_id)));
+		const watchedIds = new Set(watched.map((room) => room.room_id));
+		// A joined room is read with the rest (catchUp); one gone from the listing is not read.
+		for (const roomId of cursors.keys()) if (!watchedIds.has(roomId)) this.store.deleteRoomCursor(roomId);
+		let head = previousHead;
+		for (const room of listed) if (room.latest_log_id && (head === undefined || logIdAfter(room.latest_log_id, head))) head = room.latest_log_id;
+
+		let pages = 0;
+		try {
+			for (const room of watched) {
+				let cursor = cursors.get(room.room_id) ?? previousHead ?? room.latest_log_id;
+				if (cursor === undefined) continue;
+				if (!cursors.has(room.room_id)) this.store.setRoomCursor(room.room_id, cursor);
+				if (!room.latest_log_id || !logIdAfter(room.latest_log_id, cursor)) continue;
+				while (pages < ROOM_PAGES) {
+					pages++;
+					let after = nextLogId(cursor);
+					const result = await session.request<HistoryResult>("history", { room_id: room.room_id, after, limit: HISTORY_LIMIT });
+					if (result.history_log_id && logIdAfter(result.history_log_id, after)) after = result.history_log_id;
+					if (!result.last_log_id) {
+						cursor = logIdAfter(result.latest_log_id, cursor) ? result.latest_log_id : cursor;
+						this.store.setRoomCursor(room.room_id, cursor);
+						break;
+					}
+					await this.apply(result, { session, self, users: new Map(), messages: new Map(), rooms: new Map([[room.room_id, room]]) });
+					await session.flush();
+					cursor = result.last_log_id;
+					this.store.setRoomCursor(room.room_id, cursor);
+					if (!result.more) break;
+				}
+				if (pages >= ROOM_PAGES) break;
+			}
+		} catch (error) {
+			// A room that went away or a read limit: the cursors keep what was read, and the next run goes on.
+			this.log(`reading public rooms stopped: ${error instanceof Error ? error.message : String(error)}`);
+		}
+		if (head !== undefined) this.store.set("rooms_head", head);
 	}
 
 	// Webhook calls
@@ -554,7 +668,8 @@ export class PublicistBot {
 		if (command.kind === "help") return helpText(context.self.user_id, this.config.publishEmoji, this.config.confirmEmoji);
 		if (command.kind === "published") {
 			if (this.config.feedAccess === "private") return "My feed is private. Its owner gives each reader a key of their own.";
-			return `My feed: ${this.config.publicUrl}/feed.xml`;
+			const publicUrl = this.publicUrl();
+			return publicUrl ? `My feed: ${publicUrl}/feed.xml` : "My feed has no address yet: open my Worker's URL once, or set PUBLIC_URL.";
 		}
 		const target = command.roomId ?? roomId;
 		// Another room only for people in it, so nobody posts into or lists a room that they cannot see.
@@ -713,14 +828,17 @@ export class PublicistBot {
 
 	// The bot's own feed
 
-	feedMeta(): FeedMeta {
+	/** `origin`: the request's, where the bot does not know its own yet. */
+	feedMeta(origin: string): FeedMeta {
+		const base = this.publicUrl() ?? origin;
 		return {
 			title: this.feedTitle(),
 			description: this.feedDescription(),
-			link: `${this.config.publicUrl}/`,
-			selfUrl: `${this.config.publicUrl}/feed.xml`,
+			link: `${base}/`,
+			selfUrl: `${base}/feed.xml`,
+			image: this.store.get("server_avatar"),
 			server: this.config.server,
-			guidPrefix: `${this.config.publicUrl}/#`,
+			guidPrefix: `${base}/#`,
 			itemLinks: this.config.itemLinks,
 			ttlMinutes: 30,
 			generator: this.config.userAgent,
@@ -752,7 +870,8 @@ export class PublicistBot {
 		const reader = this.feedReader(request);
 		const isPrivate = this.config.feedAccess === "private";
 		if (!reader) return new Response("This feed needs a key", { status: 401, headers: { "WWW-Authenticate": `Basic realm="${this.feedTitle().replace(/["\\]/g, "")}", charset="UTF-8"`, "Cache-Control": "no-store" } });
-		const meta = this.feedMeta();
+		this.learnPublicUrl(request);
+		const meta = this.feedMeta(new URL(request.url).origin);
 		const version = this.store.feedVersion();
 		const etag = `"${version}-${(await shortHash(JSON.stringify(meta))).slice(0, 8)}"`;
 		const lastModified = new Date(Number(version) || 0).toUTCString();
@@ -777,10 +896,12 @@ export class PublicistBot {
 		return new Response(request.method === "HEAD" ? null : body, { status: 200, headers });
 	}
 
-	serveIndex(): Response {
+	serveIndex(request: Request): Response {
+		this.learnPublicUrl(request);
 		const title = escapeHtml(this.feedTitle());
 		const isPublic = this.config.feedAccess === "public";
-		const feedUrl = escapeHtml(`${this.config.publicUrl}/feed.xml`);
+		const feedUrl = escapeHtml(`${this.publicUrl() ?? new URL(request.url).origin}/feed.xml`);
+		const name = this.store.getJson<User>("you")?.name || this.config.botName || DEFAULT_BOT_NAME;
 		const html = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${title}</title>
@@ -790,7 +911,7 @@ ${isPublic ? `<link rel="alternate" type="application/rss+xml" title="${title}" 
 <h1>${title}</h1>
 <p>${escapeHtml(this.feedDescription())}</p>
 ${isPublic ? `<p>Subscribe: <a href="${feedUrl}">${feedUrl}</a></p>` : `<p>This feed is private. Its owner gives each reader a key.</p>`}
-<p><small>${escapeHtml(this.config.botName)}, an <a href="https://github.com/apron-chat/apron-pub-bot">Apron</a> bot.</small></p>
+<p><small>${escapeHtml(name)}, an <a href="https://github.com/apron-chat/apron-pub-bot">Apron</a> bot.</small></p>
 </body></html>`;
 		return new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8" } });
 	}

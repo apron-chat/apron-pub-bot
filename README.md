@@ -28,10 +28,19 @@ The bot is a webhook bot, as in Apron's [bot recipe](https://github.com/shazow/a
   cron run reads `history` from where the bot last read. Reactions then take up to 5 minutes
   to publish. [apron-server-go](https://github.com/apron-chat/apron-server-go) offers `records`,
   so publishing there is immediate.
+- Each cron run also lists the server's rooms and reads each public room that the bot has not
+  joined, by its `room_id`, when it changed since the last run. So the bot sees reactions in
+  every public room without joining them. It reads at most 6 history pages a run this way, to
+  stay within the server's read limits; a busy run leaves the rest for the next one.
 - The bot keeps its state in one Durable Object with SQLite storage: its webhook endpoint,
-  where it last read, the published messages, and the followed feeds.
+  where it last read in each room, the published messages, and the followed feeds.
 
-The bot only sees rooms that it has joined. Add it to each room that should be able to publish.
+The bot needs no invitation to public rooms. To publish from a private room, add the bot to it
+and set `PUBLISH_PRIVATE`. Threads of rooms that the bot has not joined are not read: add the
+bot to a thread to watch it.
+
+The feed's title, description, and image come from the server (its `title`, `description`, and
+`avatar`), unless `FEED_TITLE` or `FEED_DESCRIPTION` is set.
 
 ### Publishing
 
@@ -121,8 +130,8 @@ Mention the bot:
 
 1. On the Apron server, make an account for the bot with the role `bot`, and get its bearer
    token. The server must offer the push kind `webhook`.
-2. Add the bot to the rooms that it should publish from.
-3. Set `APRON_SERVER`, `PUBLIC_URL`, and the other settings in `wrangler.toml`.
+2. Set `APRON_SERVER` (the server's host is enough) and any other settings in `wrangler.toml`.
+3. If you publish from private rooms, add the bot to them.
 4. Deploy:
 
    ```sh
@@ -136,8 +145,12 @@ Mention the bot:
    builds with the deploy command `npx wrangler deploy --config wrangler.production.toml`. Your own instance uses
    `wrangler.toml`.
 
-5. Wait for the first cron run (up to 5 minutes), or start one from the Cloudflare dashboard.
-   The bot then registers its webhook, and the server verifies it.
+5. Open the Worker's URL once, unless you set `PUBLIC_URL`: the bot learns its address from that
+   first visit, and keeps it. Opened at another address later, it stays at the first; set
+   `PUBLIC_URL` to change it. Feed and page links use it, and so does the webhook.
+6. Wait for the next cron run (up to 5 minutes), or start one from the Cloudflare dashboard.
+   The bot then registers its webhook, and the server verifies it. Until then, the bot still
+   reads reactions and commands from history on each run.
 
 For a custom emoji, add it to the server first (with `ext:emoji`, such as
 `/emoji add :publish:`), then set `PUBLISH_EMOJI = ":publish:"`.
@@ -146,18 +159,18 @@ For a custom emoji, add it to the server first (with `ext:emoji`, such as
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `APRON_SERVER` | (required) | The server's address, such as `wss://chat.example/ws` |
+| `APRON_SERVER` | (required) | The server's address, such as `wss://chat.example/ws`, or its host, such as `chat.example` |
 | `BOT_TOKEN` | (required, secret) | The bot account's bearer token |
-| `PUBLIC_URL` | (required) | This Worker's origin, such as `https://my-apron-pub-bot.you.workers.dev` |
-| `BOT_NAME` | `Publicist Bot` | The display name that the bot sets on each run |
+| `PUBLIC_URL` | learned from the first visit | This Worker's origin, such as `https://my-apron-pub-bot.you.workers.dev` |
+| `BOT_NAME` | `Publicist Bot` for an unnamed account | Set, the display name that the bot sets on each run; empty, a name given in chat stays |
 | `PUBLISH_EMOJI` | `📣` | The reaction that publishes; an emoji or a custom emoji key |
 | `CONFIRM_EMOJI` | `✅` | The bot's reaction on published messages |
-| `PUBLISH_ROOMS` | any | Comma-separated `room_id`s to publish from (threads follow their room) |
+| `PUBLISH_ROOMS` | any | Comma-separated `room_id`s to publish from and read (threads follow their room) |
 | `PUBLISH_PRIVATE` | `false` | Allow publishing from private rooms |
 | `PUBLISH_ROLES` | anyone | Comma-separated roles, one of which a person needs to publish, and to add or remove feeds. The bot ignores everyone else's publish reactions |
 | `COMMAND_ROLES` | `PUBLISH_ROLES` | Other roles for adding and removing feeds, when they differ |
 | `FEED_TITLE` | the server's title | The feed's title; without one from the server either, its host |
-| `FEED_DESCRIPTION` | `Messages picked for publishing on <title>` | The feed's description |
+| `FEED_DESCRIPTION` | the server's description | The feed's description; without one from the server either, `Messages picked for publishing on <title>` |
 | `FEED_MAX_ITEMS` | `50` | Items in the feed |
 | `FEED_ACCESS` | `public` | `public`, or `private` with `FEED_KEYS` |
 | `FEED_KEYS` | | Secret: `name=key` pairs; keys of at least 16 characters from `A-Za-z0-9_-` |
@@ -192,7 +205,7 @@ Then put the token in `.dev.vars` (see `.dev.vars.example`) with
 
 ## Limits
 
-- On servers without the trigger `records` for bots, publishing waits for the next cron run,
-  and the bot sees reactions only in rooms that it joined.
+- On servers without the trigger `records` for bots, publishing waits for the next cron run.
+- The bot reads unjoined threads only if it joins them, and private rooms only as a member.
 - Unpublishing cannot reach feed readers that already fetched the item.
 - One Worker serves one Apron server and one feed.

@@ -10,8 +10,7 @@ compatibility_date = "2026-11-01"
 crons = ["*/5 * * * *"]
 
 # The Worker is served at https://my-apron-pub-bot.<your-subdomain>.workers.dev.
-# For a stable feed URL, serve it on a domain in your Cloudflare account instead,
-# and set PUBLIC_URL to match:
+# For a stable feed URL, serve it on a domain in your Cloudflare account instead:
 # routes = [{ pattern = "pub.example.com", custom_domain = true }]
 
 [observability]
@@ -25,16 +24,19 @@ tag = "v1"
 new_sqlite_classes = ["PublicistBot"]
 
 [vars]
-# Required: the Apron server's address, and this Worker's public origin.
-APRON_SERVER = "wss://chat.example/ws"
-PUBLIC_URL = "https://my-apron-pub-bot.example.workers.dev"
+# Required: the Apron server's address, or just its host, such as "chat.example".
+APRON_SERVER = "chat.example"
 # Required secret: wrangler secret put BOT_TOKEN
 
-BOT_NAME = "Publicist Bot"
+# This Worker's origin. Empty: the bot learns it the first time you open the Worker's URL.
+PUBLIC_URL = ""
+# Empty: "Publicist Bot" for an account without a name, and a name given in chat stays.
+# Set, the bot sets it on every run.
+BOT_NAME = ""
 # A reaction that publishes; a custom emoji key such as ":publish:" works where the server has it (ext:emoji).
 PUBLISH_EMOJI = "📣"
 CONFIRM_EMOJI = "✅"
-# Comma-separated room_ids to publish from; empty: any room the bot is in.
+# Comma-separated room_ids to publish from; empty: any public room, and private rooms the bot is in.
 PUBLISH_ROOMS = ""
 PUBLISH_PRIVATE = "false"
 # Comma-separated roles that may publish, and add or remove feeds; empty: anyone but bots.
@@ -43,7 +45,7 @@ PUBLISH_ROLES = ""
 # Set only to give feed commands to other roles than PUBLISH_ROLES.
 COMMAND_ROLES = ""
 
-# Empty: the server's title, and "Messages picked for publishing on <title>".
+# Empty: the server's title and description, from its server frame.
 FEED_TITLE = ""
 FEED_DESCRIPTION = ""
 FEED_MAX_ITEMS = "50"
