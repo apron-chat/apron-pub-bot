@@ -292,6 +292,63 @@ describe("LINK_EMOJI", () => {
 	});
 });
 
+describe("review fixes", () => {
+	const offered = { triggers: ["mentions", "replies", "private", "joined", "records", "reactions"] };
+
+	it("applies a missed reaction from history even after a newer one of someone else's", async () => {
+		const { apron, bot, store } = await setup({}, offered);
+		const message = apron.post("bob", "general", { text: "Two publishers" });
+		apron.react("alice", message.message_id!, ["📣"]); // its call is lost
+		const bobs = apron.react("bob", message.message_id!, ["📣"]);
+		apron.runResponse(await (await bot.handleWebhook(await apron.recordsCall({ messages: [message], reactions: [bobs] }))).text());
+		await bot.tick();
+		expect(store.item(message.message_id!)!.publishers.sort()).toEqual(["alice", "bob"]);
+		const removed = apron.react("bob", message.message_id!, []);
+		apron.runResponse(await (await bot.handleWebhook(await apron.recordsCall({ reactions: [removed] }))).text());
+		expect(store.item(message.message_id!)?.publishers).toEqual(["alice"]);
+	});
+
+	it("keeps a new room's records when a busy room uses up a run's pages", async () => {
+		const { apron, bot } = await setup({}, { triggers: ["mentions"], before: (apron) => apron.addRoom({ room_id: "busy" }, ["alice", "bob"]) });
+		for (let n = 0; n < 1300; n++) apron.post("bob", "busy", { text: `noise ${n}` });
+		apron.addRoom({ room_id: "fresh" }, ["alice", "bob"]);
+		const message = apron.post("bob", "fresh", { text: "Do not lose me" });
+		apron.react("alice", message.message_id!, ["📣"]);
+		await bot.tick();
+		await bot.tick();
+		expect(await (await feedXml(bot)).text()).toContain("Do not lose me");
+	});
+
+	it("reads no history in a run where no room changed", async () => {
+		const { apron, bot } = await setup({}, { triggers: ["mentions"] });
+		await bot.tick(); // the bot's own name change, if any, settles
+		apron.sent.length = 0;
+		await bot.tick();
+		expect(apron.sentBy("history")).toEqual([]);
+	});
+
+	it("does not run a command again when a call carries its message for a reaction", async () => {
+		const { apron, bot } = await setup({}, offered);
+		const command = apron.post("alice", "general", { text: "@pub feed list", mentions: ["pub"] });
+		const reaction = apron.react("alice", command.message_id!, ["👍"]);
+		const frames = apron.runResponse(await (await bot.handleWebhook(await apron.recordsCall({ messages: [command], reactions: [reaction] }, { matches: [] }))).text());
+		expect(frames).toEqual([]);
+	});
+
+	it("keeps going when a run fails, and polls feeds anyway", async () => {
+		const { apron, bot, logs } = await setup({}, { triggers: ["mentions"] });
+		apron.post("bob", "general", { text: "something new" });
+		apron.historyAcrossRooms = true;
+		const original = apron.handle.bind(apron);
+		apron.handle = (userId, method, params) => {
+			if (method === "history") throw Object.assign(new Error("History limited"), { code: -32002 });
+			return original(userId, method, params);
+		};
+		await expect(bot.tick()).resolves.toBeUndefined();
+		expect(logs.join("\n")).toContain("History limited");
+	});
+});
+
 describe("ANNOUNCE_ROOM", () => {
 	const announcements = (apron: FakeApron) => [...apron.messages.values()].filter((message) => message.room_id === "news" && message.from.user_id === "pub");
 

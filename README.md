@@ -28,14 +28,15 @@ The bot is a webhook bot, as in Apron's [bot recipe](https://github.com/shazow/a
   for the bot's rooms. On a server without `reactions`, the bot asks for `records`, every
   record of its rooms. The bot checks each call's Ed25519 signature, answers the endpoint
   verification, and answers in the response where it can.
-- Each cron run also reads `history` from where the bot last read: its joined rooms, then each
-  public room that it has not joined, by its `room_id`, when the room changed since the last
-  run. A server lists unjoined threads only by their parent, so each run also lists the threads
-  of one public room, in turn, and reads those that changed. It reads at most 6 pages a run, to
-  stay within the server's read limits. That brings edits and
-  deletes of published messages, and catches reactions that no call brought, within 5
-  minutes. The bot applies each message's reactions once and in order, whichever way they
-  came first.
+- Each cron run also lists the rooms, and reads `history` only where a room's log moved past
+  where the bot last read it: its joined rooms together (up to 10 pages), then each public room
+  that it has not joined, by its `room_id` (up to 6 pages). A server lists unjoined threads only
+  by their parent, so each run also lists the threads of one public room, in turn, and reads
+  those that changed. A quiet run reads no history, which matters on servers with a daily
+  history allowance (apron-server-cloudflare's free plan: 1000 requests a day). This brings
+  edits and deletes of published messages, and catches reactions that no call brought, within
+  5 minutes. The bot applies each person's reactions on a message once and in order, whichever
+  way they came first. A run that hits a read limit stops there, and the next goes on.
 - The bot keeps its state in one Durable Object with SQLite storage: its webhook endpoint,
   where it last read in each room, the published messages, and the followed feeds.
 

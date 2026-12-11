@@ -83,6 +83,12 @@ interface Context {
 	messages: Map<string, Message>;
 	/** Rooms that this batch lists. */
 	rooms: Map<string, Room>;
+	/**
+	 * In a webhook call, the messages that called it (`matches`): only those can
+	 * be commands, since a call also carries the messages that reactions are on.
+	 * Absent: any message (history).
+	 */
+	commands?: Set<string>;
 }
 
 class Mutex {
@@ -127,7 +133,17 @@ export class PublicistBot {
 
 	/** One scheduled run: register, catch up, poll the feeds that are due. */
 	async tick(): Promise<void> {
-		await this.lock.run(async () => {
+		try {
+			await this.lock.run(() => this.chatRun());
+		} catch (error) {
+			// A read limit or a server error: the next run goes on from what was saved, and feeds are polled meanwhile.
+			this.log(`run failed: ${error instanceof Error ? error.message : String(error)}`);
+		}
+		await this.pollFeeds();
+	}
+
+	private async chatRun(): Promise<void> {
+		{
 			const session = this.session(false);
 			try {
 				const conn = await session.connection();
@@ -138,10 +154,14 @@ export class PublicistBot {
 				const name = this.nameToSet(you);
 				if (name) await conn.request("me", { name });
 				await this.register(session, server);
-				// With `records`, calls keep the read position current and this reads nothing; it catches up
-				// what a call left behind. Without it, this is how the bot sees reactions.
-				await this.catchUp(session, you);
-				await this.watchRooms(session, you);
+				// The rooms, with where each one's log ends: history is read only where something changed,
+				// since a server allows few history requests a day (apron-server-cloudflare's free plan: 1000).
+				const listing = await this.listRooms(session);
+				const checkpoint = this.store.get("checkpoint");
+				const joinedMoved = !listing || checkpoint === undefined || (listing.joined ?? []).some((room) => !room.latest_log_id || logIdAfter(room.latest_log_id, checkpoint));
+				// Edits, deletes, commands, and reactions that no call brought, in the joined rooms.
+				if (joinedMoved) await this.catchUp(session, you);
+				if (listing) await this.watchRooms(session, you, listing);
 				// The newest server frame: a server MAY send one after sign-in, with more in it (§3.1).
 				this.saveServerInfo(conn.server ?? server);
 				this.reconcile(session);
@@ -149,8 +169,17 @@ export class PublicistBot {
 			} finally {
 				session.close();
 			}
-		});
-		await this.pollFeeds();
+		}
+	}
+
+	/** Every room that the bot can see, joined or not (§4.2.1); undefined where the server cannot list them. */
+	private async listRooms(session: Session): Promise<{ joined?: Room[]; not_joined?: Room[] } | undefined> {
+		try {
+			return await session.request("room_list", { filter: "all" });
+		} catch (error) {
+			if (!(error instanceof ApronError && error.code === -32601)) this.log(`room_list failed: ${error instanceof Error ? error.message : String(error)}`);
+			return undefined;
+		}
 	}
 
 	/** Sends the confirming reaction again for messages where it may have failed, from the published state. */
@@ -265,7 +294,9 @@ export class PublicistBot {
 					applied = filter;
 					break;
 				} catch (error) {
-					if (!(error instanceof ApronError) || index === filters.length - 1) throw error;
+					// Only a refusal of the filter (invalid_params, denied) tries the next; a read limit or a failure tries again next run.
+					const refused = error instanceof ApronError && (error.code === -32602 || error.code === -32001);
+					if (!refused || index === filters.length - 1) throw error;
 					this.log(`push filters ${JSON.stringify(filter)} refused: ${error.message}`);
 				}
 			}
@@ -338,14 +369,7 @@ export class PublicistBot {
 	 * one public top-level room, in turn, and reads those that changed. On a
 	 * webhook call this does not run: a call's token reaches only the bot's rooms.
 	 */
-	private async watchRooms(session: Session, self: User): Promise<void> {
-		let listing: { joined?: Room[]; not_joined?: Room[] };
-		try {
-			listing = await session.request("room_list", { filter: "all" });
-		} catch (error) {
-			if (!(error instanceof ApronError && error.code === -32601)) this.log(`room_list failed: ${error instanceof Error ? error.message : String(error)}`);
-			return;
-		}
+	private async watchRooms(session: Session, self: User, listing: { joined?: Room[]; not_joined?: Room[] }): Promise<void> {
 		const listed = [...(listing.joined ?? []), ...(listing.not_joined ?? [])];
 		const saveRooms = (rooms: Room[]) => {
 			for (const room of rooms) if (room.title !== undefined || room.private !== undefined || room.parent_room_id) this.store.saveRoom(room);
@@ -394,13 +418,20 @@ export class PublicistBot {
 			if (joinedIds.has(roomId) || !parent || parent === threadParent) this.store.deleteRoomCursor(roomId);
 		}
 
+		// Every room gets its place before any is read, so one that this run does not reach keeps its records for the next.
+		for (const room of watched) {
+			const cursor = cursors.get(room.room_id) ?? start.get(room.room_id) ?? room.latest_log_id;
+			if (cursor !== undefined && !cursors.has(room.room_id)) {
+				this.store.setRoomCursor(room.room_id, cursor);
+				cursors.set(room.room_id, cursor);
+			}
+		}
 		let pages = 0;
-		try {
-			for (const room of watched) {
-				let cursor = cursors.get(room.room_id) ?? start.get(room.room_id) ?? room.latest_log_id;
-				if (cursor === undefined) continue;
-				if (!cursors.has(room.room_id)) this.store.setRoomCursor(room.room_id, cursor);
-				if (!room.latest_log_id || !logIdAfter(room.latest_log_id, cursor)) continue;
+		for (const room of watched) {
+			if (pages >= ROOM_PAGES) break;
+			let cursor = cursors.get(room.room_id);
+			if (cursor === undefined || !room.latest_log_id || !logIdAfter(room.latest_log_id, cursor)) continue;
+			try {
 				while (pages < ROOM_PAGES) {
 					pages++;
 					let after = nextLogId(cursor);
@@ -417,11 +448,11 @@ export class PublicistBot {
 					this.store.setRoomCursor(room.room_id, cursor);
 					if (!result.more) break;
 				}
-				if (pages >= ROOM_PAGES) break;
+			} catch (error) {
+				// The cursor keeps what was read. A read limit stops this run; a room that failed alone does not stop the others.
+				this.log(`reading ${room.room_id} failed: ${error instanceof Error ? error.message : String(error)}`);
+				if (isRetryAfter(error)) break;
 			}
-		} catch (error) {
-			// A room that went away or a read limit: the cursors keep what was read, and the next run goes on.
-			this.log(`reading public rooms stopped: ${error instanceof Error ? error.message : String(error)}`);
 		}
 		if (head !== undefined) {
 			this.store.set("rooms_head", head);
@@ -505,7 +536,7 @@ export class PublicistBot {
 		const messageCount = params.messages?.length ?? 0;
 		const session = this.session(true, params.token, Math.max(2, 2 * messageCount));
 		try {
-			const context: Context = { session, self: params.you, users: new Map((params.users ?? []).map((user) => [user.user_id, user])), messages: new Map(), rooms: new Map() };
+			const context: Context = { session, self: params.you, users: new Map((params.users ?? []).map((user) => [user.user_id, user])), messages: new Map(), rooms: new Map(), commands: new Set((params.matches ?? []).map((match) => match.message_id)) };
 			for (const room of [...(params.rooms ?? []), ...(params.joined ?? [])]) context.rooms.set(room.room_id, room);
 			let caughtUp = true;
 			try {
@@ -562,7 +593,7 @@ export class PublicistBot {
 				this.store.deleteItem(messageId);
 				this.store.bumpFeedVersion(this.now());
 				await this.retract(messageId, context);
-			} else if (message.body) {
+			} else if (message.body && this.contentChanged(item, message)) {
 				const updated = { ...item, ...this.itemContent(message), room_id: message.room_id ?? item.room_id, updated_at: this.now() };
 				this.store.saveItem(updated);
 				this.store.bumpFeedVersion(this.now());
@@ -572,11 +603,18 @@ export class PublicistBot {
 		// A new message that mentions the bot is a command.
 		if (message.deleted || message.log_id !== messageId || !message.body) return;
 		if (!message.body.mentions?.includes(context.self.user_id)) return;
+		if (context.commands && !context.commands.has(messageId)) return;
 		const from = context.users.get(message.from.user_id) ?? message.from;
 		if (from.user_id === context.self.user_id || from.roles?.includes("bot")) return;
 		if (this.store.handled(messageId)) return;
 		this.store.markHandled(messageId, this.now());
 		await this.onCommand(message, from, context);
+	}
+
+	/** Whether a snapshot of a published message shows anything other than its item: a call carries a reacted message's snapshot, unchanged. */
+	private contentChanged(item: Item, message: Message): boolean {
+		const content = this.itemContent(message);
+		return content.text !== item.text || content.format !== item.format || content.embeds !== item.embeds || content.author_name !== item.author_name || (message.room_id ?? item.room_id) !== item.room_id;
 	}
 
 	private itemContent(message: Message): Pick<Item, "text" | "format" | "embeds" | "author_name"> {
@@ -589,41 +627,41 @@ export class PublicistBot {
 	}
 
 	private async onReactions(set: ReactionSet, context: Context): Promise<void> {
-		// A record no newer than one already applied for the message: history after a webhook call, or a retried call.
-		const seen = this.store.reactionSeen(set.message_id);
-		if (seen !== undefined && !logIdAfter(set.log_id, seen)) return;
-		await this.applyReactions(set, context);
-		this.store.markReactionSeen(set.message_id, set.log_id, this.now());
-	}
-
-	private async applyReactions(set: ReactionSet, context: Context): Promise<void> {
 		for (const { from, emojis } of set.reactions) {
 			if (from.user_id === context.self.user_id) continue;
-			// PUBLISH_EMOJI asks for the full post, LINK_EMOJI for its first link; the full post wins.
-			const full = hasEmoji(emojis, this.config.publishEmoji);
-			const wants = full || (this.config.linkEmoji !== undefined && hasEmoji(emojis, this.config.linkEmoji));
-			const item = this.store.item(set.message_id);
-			if (!item) {
-				if (wants) await this.publish(set, from, full, context);
-				continue;
+			// A set no newer than one already applied for this user on this message: history after a webhook call, or a retried call.
+			const seen = this.store.reactionSeen(set.message_id, from.user_id);
+			if (seen !== undefined && !logIdAfter(set.log_id, seen)) continue;
+			await this.applyReaction(set, from, emojis, context);
+			this.store.markReactionSeen(set.message_id, from.user_id, set.log_id, this.now());
+		}
+	}
+
+	private async applyReaction(set: ReactionSet, from: User, emojis: string[], context: Context): Promise<void> {
+		// PUBLISH_EMOJI asks for the full post, LINK_EMOJI for its first link; the full post wins.
+		const full = hasEmoji(emojis, this.config.publishEmoji);
+		const wants = full || (this.config.linkEmoji !== undefined && hasEmoji(emojis, this.config.linkEmoji));
+		const item = this.store.item(set.message_id);
+		if (!item) {
+			if (wants) await this.publish(set, from, full, context);
+			return;
+		}
+		const listed = item.publishers.includes(from.user_id);
+		if (wants) {
+			// Only people who may publish keep a message published; others' reactions are ignored.
+			if (!listed && !(await this.hasRole(this.config.publishRoles, from, set.room_id, context))) return;
+			const others = item.full_publishers.filter((id) => id !== from.user_id);
+			await this.updateItem(item, { ...item, publishers: listed ? item.publishers : [...item.publishers, from.user_id], full_publishers: full ? [...others, from.user_id] : others }, context);
+		} else if (listed) {
+			const publishers = item.publishers.filter((id) => id !== from.user_id);
+			if (publishers.length) {
+				await this.updateItem(item, { ...item, publishers, full_publishers: item.full_publishers.filter((id) => id !== from.user_id) }, context);
+				return;
 			}
-			const listed = item.publishers.includes(from.user_id);
-			if (wants) {
-				// Only people who may publish keep a message published; others' reactions are ignored.
-				if (!listed && !(await this.hasRole(this.config.publishRoles, from, set.room_id, context))) continue;
-				const others = item.full_publishers.filter((id) => id !== from.user_id);
-				await this.updateItem(item, { ...item, publishers: listed ? item.publishers : [...item.publishers, from.user_id], full_publishers: full ? [...others, from.user_id] : others }, context);
-			} else if (listed) {
-				const publishers = item.publishers.filter((id) => id !== from.user_id);
-				if (publishers.length) {
-					await this.updateItem(item, { ...item, publishers, full_publishers: item.full_publishers.filter((id) => id !== from.user_id) }, context);
-					continue;
-				}
-				this.store.deleteItem(set.message_id);
-				this.store.bumpFeedVersion(this.now());
-				context.session.send({ method: "reactions", id: `unpub-${set.message_id}-${set.log_id}`, params: { message_id: set.message_id, emojis: [] } });
-				await this.retract(set.message_id, context);
-			}
+			this.store.deleteItem(set.message_id);
+			this.store.bumpFeedVersion(this.now());
+			context.session.send({ method: "reactions", id: `unpub-${set.message_id}-${set.log_id}`, params: { message_id: set.message_id, emojis: [] } });
+			await this.retract(set.message_id, context);
 		}
 	}
 
@@ -711,8 +749,11 @@ export class PublicistBot {
 	private async retract(messageId: string, context: Context): Promise<void> {
 		const existing = this.store.announcement(messageId);
 		if (!existing) return;
-		this.store.deleteAnnouncement(messageId);
-		await this.withOwnSession(context, (session) => session.request("message", { message_id: existing.announcement_id, room_id: existing.room_id, deleted: true }));
+		await this.withOwnSession(context, async (session) => {
+			await session.request("message", { message_id: existing.announcement_id, room_id: existing.room_id, deleted: true });
+			// Forgotten only once it is gone: a failed delete is tried again if the message is published and taken down again.
+			this.store.deleteAnnouncement(messageId);
+		});
 	}
 
 	/**
@@ -755,6 +796,8 @@ export class PublicistBot {
 			context.rooms.set(roomId, room);
 			return { private: Boolean(room.private), parent_room_id: room.parent_room_id, title: room.title };
 		} catch (error) {
+			// A read limit is not an answer: the record is applied again later, not refused for good.
+			if (isRetryAfter(error)) throw error;
 			this.log(`room_list ${roomId} failed: ${error instanceof Error ? error.message : String(error)}`);
 			return undefined;
 		}
@@ -770,6 +813,7 @@ export class PublicistBot {
 				user = result.users?.find((entry) => entry.user_id === from.user_id);
 				if (user) context.users.set(user.user_id, user);
 			} catch (error) {
+				if (isRetryAfter(error)) throw error;
 				this.log(`room_list members ${roomId} failed: ${error instanceof Error ? error.message : String(error)}`);
 			}
 		}
@@ -1044,7 +1088,7 @@ export class PublicistBot {
 		if (request.method !== "GET" && request.method !== "HEAD") return new Response("Method not allowed", { status: 405, headers: { Allow: "GET, HEAD" } });
 		const reader = this.feedReader(request);
 		const isPrivate = this.config.feedAccess === "private";
-		if (!reader) return new Response("This feed needs a key", { status: 401, headers: { "WWW-Authenticate": `Basic realm="${this.feedTitle().replace(/["\\]/g, "")}", charset="UTF-8"`, "Cache-Control": "no-store" } });
+		if (!reader) return new Response("This feed needs a key", { status: 401, headers: { "WWW-Authenticate": `Basic realm="${this.feedTitle().replace(/[^\x20-\x7e]|["\\]/g, "").trim() || "Feed"}", charset="UTF-8"`, "Cache-Control": "no-store" } });
 		this.learnPublicUrl(request);
 		const url = new URL(request.url);
 		const meta = this.feedMeta(url.origin);
@@ -1112,6 +1156,11 @@ ${isPublic ? `<p>Subscribe: <a href="${feedUrl}">${feedUrl}</a></p>` : `<p>This 
 </body></html>`;
 		return new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8" } });
 	}
+}
+
+/** Whether a request was refused for a rate limit (`retry_after`, §1.3), to try again later. */
+function isRetryAfter(error: unknown): boolean {
+	return error instanceof ApronError && error.code === -32002;
 }
 
 /** A feed entry as a chat message. Entries from another Publicist Bot show their author and room. */

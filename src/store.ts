@@ -47,7 +47,7 @@ const SCHEMA = [
 	`CREATE TABLE IF NOT EXISTS handled (message_id TEXT PRIMARY KEY, at INTEGER NOT NULL)`,
 	`CREATE TABLE IF NOT EXISTS reconcile (message_id TEXT PRIMARY KEY, at INTEGER NOT NULL)`,
 	`CREATE TABLE IF NOT EXISTS room_cursors (room_id TEXT PRIMARY KEY, log_id TEXT NOT NULL)`,
-	`CREATE TABLE IF NOT EXISTS reaction_seen (message_id TEXT PRIMARY KEY, log_id TEXT NOT NULL, at INTEGER NOT NULL)`,
+	`CREATE TABLE IF NOT EXISTS reaction_seen (message_id TEXT NOT NULL, user_id TEXT NOT NULL, log_id TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (message_id, user_id))`,
 	`CREATE TABLE IF NOT EXISTS announcements (message_id TEXT PRIMARY KEY, room_id TEXT NOT NULL, announcement_id TEXT NOT NULL, text TEXT NOT NULL)`,
 ];
 
@@ -253,16 +253,17 @@ export class Store {
 		return ids;
 	}
 
-	// The newest reactions record that the bot applied for each message: the
-	// webhook and history can both bring one, in either order.
+	// The newest set of each user's reactions on each message that the bot
+	// applied (§4.7: each set replaces that user's): the webhook and history
+	// can both bring one, in either order.
 
-	reactionSeen(messageId: string): string | undefined {
-		const row = this.sql.exec(`SELECT log_id FROM reaction_seen WHERE message_id = ?`, messageId).toArray()[0];
+	reactionSeen(messageId: string, userId: string): string | undefined {
+		const row = this.sql.exec(`SELECT log_id FROM reaction_seen WHERE message_id = ? AND user_id = ?`, messageId, userId).toArray()[0];
 		return row ? String(row.log_id) : undefined;
 	}
 
-	markReactionSeen(messageId: string, logId: string, now: number): void {
-		this.sql.exec(`INSERT INTO reaction_seen (message_id, log_id, at) VALUES (?, ?, ?) ON CONFLICT (message_id) DO UPDATE SET log_id = excluded.log_id, at = excluded.at`, messageId, logId, now);
+	markReactionSeen(messageId: string, userId: string, logId: string, now: number): void {
+		this.sql.exec(`INSERT INTO reaction_seen (message_id, user_id, log_id, at) VALUES (?, ?, ?, ?) ON CONFLICT (message_id, user_id) DO UPDATE SET log_id = excluded.log_id, at = excluded.at`, messageId, userId, logId, now);
 		this.sql.exec(`DELETE FROM reaction_seen WHERE at < ?`, now - 30 * 24 * 3600_000);
 	}
 

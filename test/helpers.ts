@@ -204,7 +204,7 @@ export class FakeApron {
 				return { you: user };
 			}
 			case "push_register":
-				if (this.denyAllPublicRooms && params.ext?.push_filters?.reactions?.all_public_rooms) throw Object.assign(new Error("all_public_rooms is not allowed"), { code: -32003 });
+				if (this.denyAllPublicRooms && params.ext?.push_filters?.reactions?.all_public_rooms) throw Object.assign(new Error("all_public_rooms is not allowed"), { code: -32001 });
 				this.pushRegistrations.push(params);
 				return { endpoint_id: this.endpointId, state: "verifying" };
 			case "room_list": {
