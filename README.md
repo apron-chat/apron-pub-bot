@@ -1,4 +1,4 @@
-# Publicist Bot
+#  Apron Chat Publicist Bot
 
 An [Apron](https://github.com/shazow/apron) bot that runs as a Cloudflare Worker.
 It does two jobs:
