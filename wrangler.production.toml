@@ -1,7 +1,8 @@
 # The official Publicist Bot for server.apron.chat, served at feed.server.apron.chat.
-# Deploy with `npm run deploy:production`. To run your own instance, copy
+# Deploy with `npm run deploy:production`; Cloudflare's Git builds run
+# `npx wrangler deploy --config wrangler.production.toml`. To run your own instance, copy
 # wrangler.toml instead and set its [vars]: nothing here applies to it.
-name = "apron-pub-bot-production"
+name = "apron-pub-bot"
 main = "src/index.ts"
 compatibility_date = "2026-11-01"
 workers_dev = false
@@ -31,10 +32,11 @@ PUBLISH_EMOJI = "📣"
 CONFIRM_EMOJI = "✅"
 PUBLISH_ROOMS = ""
 PUBLISH_PRIVATE = "false"
-PUBLISH_ROLES = "admin"
+PUBLISH_ROLES = "admin,mod"
 COMMAND_ROLES = ""
-FEED_TITLE = "Apron Chat"
-FEED_DESCRIPTION = "Messages picked for publishing on server.apron.chat"
+# Empty: the server's title, and "Messages picked for publishing on <title>".
+FEED_TITLE = ""
+FEED_DESCRIPTION = ""
 FEED_MAX_ITEMS = "50"
 FEED_ACCESS = "public"
 ITEM_LINKS = "true"

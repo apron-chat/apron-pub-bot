@@ -132,7 +132,8 @@ Mention the bot:
    ```
 
    `wrangler.production.toml` is the official instance (server.apron.chat, served at
-   feed.server.apron.chat), deployed with `npm run deploy:production`. Your own instance uses
+   feed.server.apron.chat), deployed with `npm run deploy:production`, or by Cloudflare's Git
+   builds with the deploy command `npx wrangler deploy --config wrangler.production.toml`. Your own instance uses
    `wrangler.toml`.
 
 5. Wait for the first cron run (up to 5 minutes), or start one from the Cloudflare dashboard.
@@ -147,7 +148,7 @@ For a custom emoji, add it to the server first (with `ext:emoji`, such as
 |---|---|---|
 | `APRON_SERVER` | (required) | The server's address, such as `wss://chat.example/ws` |
 | `BOT_TOKEN` | (required, secret) | The bot account's bearer token |
-| `PUBLIC_URL` | (required) | This Worker's origin, such as `https://apron-pub-bot.you.workers.dev` |
+| `PUBLIC_URL` | (required) | This Worker's origin, such as `https://my-apron-pub-bot.you.workers.dev` |
 | `BOT_NAME` | `Publicist Bot` | The display name that the bot sets on each run |
 | `PUBLISH_EMOJI` | `📣` | The reaction that publishes; an emoji or a custom emoji key |
 | `CONFIRM_EMOJI` | `✅` | The bot's reaction on published messages |
@@ -155,8 +156,8 @@ For a custom emoji, add it to the server first (with `ext:emoji`, such as
 | `PUBLISH_PRIVATE` | `false` | Allow publishing from private rooms |
 | `PUBLISH_ROLES` | anyone | Comma-separated roles, one of which a person needs to publish, and to add or remove feeds. The bot ignores everyone else's publish reactions |
 | `COMMAND_ROLES` | `PUBLISH_ROLES` | Other roles for adding and removing feeds, when they differ |
-| `FEED_TITLE` | `Published from Apron` | The feed's title |
-| `FEED_DESCRIPTION` | | The feed's description |
+| `FEED_TITLE` | the server's title | The feed's title; without one from the server either, its host |
+| `FEED_DESCRIPTION` | `Messages picked for publishing on <title>` | The feed's description |
 | `FEED_MAX_ITEMS` | `50` | Items in the feed |
 | `FEED_ACCESS` | `public` | `public`, or `private` with `FEED_KEYS` |
 | `FEED_KEYS` | | Secret: `name=key` pairs; keys of at least 16 characters from `A-Za-z0-9_-` |

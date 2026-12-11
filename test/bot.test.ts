@@ -200,6 +200,19 @@ describe("recovery", () => {
 	});
 });
 
+describe("feed title", () => {
+	it("is the server's title unless FEED_TITLE is set, and the host without either", async () => {
+		const { apron, bot } = await setup();
+		expect(await (await feedXml(bot)).text()).toContain("<title>Test Chat</title>");
+		expect(await (await feedXml(bot)).text()).toContain("<description>Messages picked for publishing on Test Chat</description>");
+		apron.title = undefined;
+		await bot.tick();
+		expect(await (await feedXml(bot)).text()).toContain("<title>chat.test</title>");
+		const { bot: named } = await setup({ FEED_TITLE: "Our picks" });
+		expect(await (await feedXml(named)).text()).toContain("<title>Our picks</title>");
+	});
+});
+
 describe("private feed", () => {
 	it("needs a key, in the query or as a Basic password", async () => {
 		const { bot } = await setup({ FEED_ACCESS: "private", FEED_KEYS: "alice=0123456789abcdefXYZ,bob=bobs-key-0123456789" });

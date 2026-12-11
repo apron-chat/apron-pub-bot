@@ -125,6 +125,8 @@ export class PublicistBot {
 				// With `records`, calls keep the read position current and this reads nothing; it catches up
 				// what a call left behind. Without it, this is how the bot sees reactions.
 				await this.catchUp(session, you);
+				// The newest server frame: a server MAY send one after sign-in, with more in it (§3.1).
+				this.saveServerTitle(conn.server ?? server);
 				this.reconcile(session);
 				await session.finish();
 			} finally {
@@ -140,6 +142,26 @@ export class PublicistBot {
 			const emojis = this.store.item(messageId) ? [this.config.confirmEmoji] : [];
 			session.send({ method: "reactions", id: `fix-${messageId}-${this.now()}`, params: { message_id: messageId, emojis } });
 		}
+	}
+
+	private saveServerTitle(server: ServerFrame): void {
+		this.store.set("server_title", server.title?.trim() || undefined);
+	}
+
+	/** FEED_TITLE, else the server's title, else its host. */
+	feedTitle(): string {
+		if (this.config.feedTitle) return this.config.feedTitle;
+		const title = this.store.get("server_title");
+		if (title) return title;
+		try {
+			return new URL(this.config.server).host;
+		} catch {
+			return "Apron";
+		}
+	}
+
+	feedDescription(): string {
+		return this.config.feedDescription ?? `Messages picked for publishing on ${this.feedTitle()}`;
 	}
 
 	private saveKeys(server: ServerFrame): void {
@@ -693,8 +715,8 @@ export class PublicistBot {
 
 	feedMeta(): FeedMeta {
 		return {
-			title: this.config.feedTitle,
-			description: this.config.feedDescription,
+			title: this.feedTitle(),
+			description: this.feedDescription(),
 			link: `${this.config.publicUrl}/`,
 			selfUrl: `${this.config.publicUrl}/feed.xml`,
 			server: this.config.server,
@@ -729,7 +751,7 @@ export class PublicistBot {
 		if (request.method !== "GET" && request.method !== "HEAD") return new Response("Method not allowed", { status: 405, headers: { Allow: "GET, HEAD" } });
 		const reader = this.feedReader(request);
 		const isPrivate = this.config.feedAccess === "private";
-		if (!reader) return new Response("This feed needs a key", { status: 401, headers: { "WWW-Authenticate": `Basic realm="${this.config.feedTitle.replace(/"/g, "")}", charset="UTF-8"`, "Cache-Control": "no-store" } });
+		if (!reader) return new Response("This feed needs a key", { status: 401, headers: { "WWW-Authenticate": `Basic realm="${this.feedTitle().replace(/["\\]/g, "")}", charset="UTF-8"`, "Cache-Control": "no-store" } });
 		const meta = this.feedMeta();
 		const version = this.store.feedVersion();
 		const etag = `"${version}-${(await shortHash(JSON.stringify(meta))).slice(0, 8)}"`;
@@ -756,7 +778,7 @@ export class PublicistBot {
 	}
 
 	serveIndex(): Response {
-		const title = escapeHtml(this.config.feedTitle);
+		const title = escapeHtml(this.feedTitle());
 		const isPublic = this.config.feedAccess === "public";
 		const feedUrl = escapeHtml(`${this.config.publicUrl}/feed.xml`);
 		const html = `<!doctype html>
@@ -766,7 +788,7 @@ ${isPublic ? `<link rel="alternate" type="application/rss+xml" title="${title}" 
 <style>body{font:16px/1.5 system-ui,sans-serif;max-width:40rem;margin:3rem auto;padding:0 1rem}</style>
 </head><body>
 <h1>${title}</h1>
-<p>${escapeHtml(this.config.feedDescription)}</p>
+<p>${escapeHtml(this.feedDescription())}</p>
 ${isPublic ? `<p>Subscribe: <a href="${feedUrl}">${feedUrl}</a></p>` : `<p>This feed is private. Its owner gives each reader a key.</p>`}
 <p><small>${escapeHtml(this.config.botName)}, an <a href="https://github.com/apron-chat/apron-pub-bot">Apron</a> bot.</small></p>
 </body></html>`;

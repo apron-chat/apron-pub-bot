@@ -79,6 +79,7 @@ export interface WebhookParams extends Records {
 export interface ServerFrame {
 	apron: number;
 	auth: string[];
+	title?: string;
 	capabilities?: string[];
 	push?: { webhook?: { signature_keys: string[]; triggers: string[]; modes?: string[] } };
 }

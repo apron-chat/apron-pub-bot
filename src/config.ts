@@ -62,8 +62,9 @@ export interface Config {
 	publishPrivate: boolean;
 	publishRoles: string[];
 	commandRoles: string[];
-	feedTitle: string;
-	feedDescription: string;
+	/** Absent: the server's title (bot.ts feedTitle). */
+	feedTitle?: string;
+	feedDescription?: string;
 	feedMaxItems: number;
 	feedAccess: FeedAccess;
 	feedKeys: FeedKey[];
@@ -141,8 +142,8 @@ export function loadConfig(env: Env): Config {
 		publishRoles: list(env.PUBLISH_ROLES),
 		// The same people publish and change feeds, unless COMMAND_ROLES says otherwise.
 		commandRoles: env.COMMAND_ROLES?.trim() ? list(env.COMMAND_ROLES) : list(env.PUBLISH_ROLES),
-		feedTitle: env.FEED_TITLE?.trim() || "Published from Apron",
-		feedDescription: env.FEED_DESCRIPTION?.trim() || "Messages picked for publishing in an Apron chat",
+		feedTitle: env.FEED_TITLE?.trim() || undefined,
+		feedDescription: env.FEED_DESCRIPTION?.trim() || undefined,
 		feedMaxItems: integer(env.FEED_MAX_ITEMS, 50, 1, 500),
 		feedAccess: access,
 		feedKeys,

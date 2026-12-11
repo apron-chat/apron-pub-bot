@@ -69,6 +69,7 @@ export class FakeApron {
 	endpointId = "wh_test1";
 	pushRegistrations: any[] = [];
 	historyAcrossRooms = true;
+	title: string | undefined = "Test Chat";
 
 	constructor(public signer: Signer) {
 		this.addUser({ user_id: "pub", name: "pub", roles: ["bot"] }, "bot-token");
@@ -182,7 +183,7 @@ export class FakeApron {
 				}
 			},
 		};
-		emit({ method: "server", params: { apron: 11, auth: ["token"], capabilities: ["rooms", "history", "reactions"], push: { webhook: { signature_keys: [this.signer.publicText], triggers: this.triggers, modes: ["full", "thin"] } } } });
+		emit({ method: "server", params: { apron: 11, title: this.title, auth: ["token"], capabilities: ["rooms", "history", "reactions"], push: { webhook: { signature_keys: [this.signer.publicText], triggers: this.triggers, modes: ["full", "thin"] } } } });
 		return socket;
 	};
 
