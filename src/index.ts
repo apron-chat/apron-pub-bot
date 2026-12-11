@@ -1,0 +1,57 @@
+/**
+ * The Worker: routes requests and the cron trigger to the one Durable
+ * Object that holds the bot's state.
+ *
+ * - `POST /apron`: the Apron server's webhook calls.
+ * - `GET /feed.xml`: the published feed (also `/rss.xml` and `/feed`).
+ * - `GET /`: a small page that links to the feed.
+ * - cron: register, catch up, and poll the followed feeds.
+ */
+
+import { DurableObject } from "cloudflare:workers";
+import { PublicistBot as Bot } from "./bot.ts";
+import { loadConfig, type Env } from "./config.ts";
+import { Store } from "./store.ts";
+
+export type { Env } from "./config.ts";
+
+const FEED_PATHS = new Set(["/feed.xml", "/rss.xml", "/feed"]);
+
+export class PublicistBot extends DurableObject<Env> {
+	private bot?: Bot;
+
+	private instance(): Bot {
+		this.bot ??= new Bot({ config: loadConfig(this.env), store: new Store(this.ctx.storage.sql) });
+		return this.bot;
+	}
+
+	async fetch(request: Request): Promise<Response> {
+		const bot = this.instance();
+		const path = new URL(request.url).pathname;
+		if (path === "/apron") return bot.handleWebhook(request);
+		if (FEED_PATHS.has(path)) return bot.serveFeed(request);
+		if (path === "/") return bot.serveIndex();
+		return new Response("Not found", { status: 404 });
+	}
+
+	async tick(): Promise<void> {
+		await this.instance().tick();
+	}
+}
+
+function stub(env: Env): DurableObjectStub<PublicistBot> {
+	return env.BOT.get(env.BOT.idFromName("main")) as DurableObjectStub<PublicistBot>;
+}
+
+export default {
+	async fetch(request, env): Promise<Response> {
+		const path = new URL(request.url).pathname;
+		if (path === "/healthz") return new Response("ok");
+		if (path === "/apron" || path === "/" || FEED_PATHS.has(path)) return stub(env).fetch(request);
+		return new Response("Not found", { status: 404 });
+	},
+
+	async scheduled(_controller, env, ctx): Promise<void> {
+		ctx.waitUntil(stub(env).tick());
+	},
+} satisfies ExportedHandler<Env>;

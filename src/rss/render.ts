@@ -1,0 +1,119 @@
+/**
+ * The bot's own feed: RSS 2.0 with the published messages, newest first.
+ *
+ * Each item carries the message as HTML for feed readers, and the original
+ * in `apron:` elements (namespace APRON_NS), so that another Publicist Bot
+ * that follows the feed can repost it as it was written, with its author
+ * and room.
+ */
+
+import { Marked, type Tokens } from "marked";
+import type { Embed } from "../apron.ts";
+import type { Item } from "../store.ts";
+import { escapeHtml, escapeXml, safeUrl, titleFrom } from "../text.ts";
+import { APRON_NS } from "./parse.ts";
+
+export interface FeedMeta {
+	title: string;
+	description: string;
+	/** The page that the feed is about: the bot's public origin. */
+	link: string;
+	/** The feed's own URL, without a key. */
+	selfUrl: string;
+	server: string;
+	/** Before each message_id in a guid: unique to this bot's feed. */
+	guidPrefix: string;
+	itemLinks: boolean;
+	/** Minutes that a reader may cache the feed. */
+	ttlMinutes: number;
+	generator: string;
+}
+
+export interface RoomInfo {
+	title?: string | null;
+}
+
+const markdown = new Marked({ async: false, breaks: true, gfm: true });
+markdown.use({
+	renderer: {
+		// Chat text is not trusted: raw HTML shows as text (protocol §3.5.2).
+		html(token: Tokens.HTML | Tokens.Tag) {
+			return escapeHtml(token.text);
+		},
+		link(token: Tokens.Link) {
+			const href = safeUrl(token.href);
+			const inner = this.parser.parseInline(token.tokens);
+			return href ? `<a href="${escapeHtml(href)}">${inner}</a>` : inner;
+		},
+		image(token: Tokens.Image) {
+			const href = safeUrl(token.href);
+			return href ? `<img src="${escapeHtml(href)}" alt="${escapeHtml(token.text)}">` : escapeHtml(token.text);
+		},
+	},
+});
+
+/** A message body as HTML: CommonMark for `markdown`, else plain text with line breaks. */
+export function bodyHtml(text: string, format: string): string {
+	if (format === "markdown") return markdown.parse(text) as string;
+	return `<p>${escapeHtml(text).replace(/\r?\n/g, "<br>")}</p>`;
+}
+
+function embedsHtml(embeds: Embed[]): string {
+	const parts: string[] = [];
+	for (const embed of embeds) {
+		const url = safeUrl(embed.url);
+		const image = safeUrl(embed.og?.image?.url);
+		const title = embed.og?.title ?? embed.title ?? url;
+		if (image) parts.push(`<p><img src="${escapeHtml(image)}" alt="${escapeHtml(embed.og?.image?.alt ?? title ?? "")}"></p>`);
+		if (url) parts.push(`<p><a href="${escapeHtml(url)}">${escapeHtml(title ?? url)}</a></p>`);
+	}
+	return parts.join("");
+}
+
+/** A link to a message that any Apron client can open (protocol Appendix A.4). */
+export function messageLink(server: string, roomId: string, messageId: string): string {
+	const pairs = new URLSearchParams({ server, room: roomId, message: messageId }).toString().replace(/%3A/gi, ":").replace(/%2F/gi, "/");
+	return `https://link.apron.chat/#${pairs}`;
+}
+
+function rfc822(ms: number): string {
+	return new Date(ms).toUTCString();
+}
+
+export function renderFeed(meta: FeedMeta, items: readonly Item[], rooms: (roomId: string) => RoomInfo | undefined): string {
+	const updated = items.reduce((latest, item) => Math.max(latest, item.updated_at), 0);
+	const out: string[] = [
+		`<?xml version="1.0" encoding="UTF-8"?>`,
+		`<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:apron="${APRON_NS}">`,
+		`<channel>`,
+		`<title>${escapeXml(meta.title)}</title>`,
+		`<link>${escapeXml(meta.link)}</link>`,
+		`<description>${escapeXml(meta.description)}</description>`,
+		`<atom:link href="${escapeXml(meta.selfUrl)}" rel="self" type="application/rss+xml"/>`,
+		`<generator>${escapeXml(meta.generator)}</generator>`,
+		`<ttl>${meta.ttlMinutes}</ttl>`,
+	];
+	if (updated) out.push(`<lastBuildDate>${rfc822(updated)}</lastBuildDate>`);
+	for (const item of items) {
+		const room = rooms(item.room_id);
+		const embeds = JSON.parse(item.embeds) as Embed[];
+		const title = titleFrom(item.text) || embeds[0]?.title || `Message from ${item.author_name ?? item.author_id}`;
+		const html = bodyHtml(item.text, item.format) + embedsHtml(embeds);
+		out.push(`<item>`);
+		out.push(`<title>${escapeXml(title)}</title>`);
+		if (meta.itemLinks) out.push(`<link>${escapeXml(messageLink(meta.server, item.room_id, item.message_id))}</link>`);
+		out.push(`<guid isPermaLink="false">${escapeXml(`${meta.guidPrefix}${item.message_id}`)}</guid>`);
+		out.push(`<pubDate>${rfc822(item.published_at)}</pubDate>`);
+		out.push(`<dc:creator>${escapeXml(item.author_name ?? item.author_id)}</dc:creator>`);
+		if (room?.title) out.push(`<category>${escapeXml(room.title)}</category>`);
+		out.push(`<description>${escapeXml(html)}</description>`);
+		// Without item links, the feed leaves the server's address out too.
+		out.push(meta.itemLinks ? `<apron:message server="${escapeXml(meta.server)}" id="${escapeXml(item.message_id)}"/>` : `<apron:message id="${escapeXml(item.message_id)}"/>`);
+		out.push(`<apron:room id="${escapeXml(item.room_id)}">${escapeXml(room?.title ?? item.room_id)}</apron:room>`);
+		out.push(`<apron:author id="${escapeXml(item.author_id)}">${escapeXml(item.author_name ?? item.author_id)}</apron:author>`);
+		out.push(`<apron:text format="${escapeXml(item.format)}">${escapeXml(item.text)}</apron:text>`);
+		out.push(`</item>`);
+	}
+	out.push(`</channel>`, `</rss>`);
+	return out.join("\n") + "\n";
+}

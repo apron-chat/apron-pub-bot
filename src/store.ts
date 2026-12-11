@@ -1,0 +1,234 @@
+/**
+ * The bot's state, in its Durable Object's SQLite storage: one consistent
+ * place for its webhook endpoint, its read position, the published items, and
+ * the feeds that it follows (recipes/bot.md open question 7: KV is
+ * eventually consistent; a Durable Object is not).
+ */
+
+/** The part of a Durable Object's `ctx.storage.sql` that the store uses, so tests can stand in SQLite. */
+export interface Sql {
+	exec(query: string, ...bindings: unknown[]): { toArray(): Record<string, unknown>[] };
+}
+
+const SCHEMA = [
+	`CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
+	`CREATE TABLE IF NOT EXISTS rooms (room_id TEXT PRIMARY KEY, title TEXT, private INTEGER NOT NULL DEFAULT 0, parent_room_id TEXT)`,
+	`CREATE TABLE IF NOT EXISTS items (
+		message_id TEXT PRIMARY KEY,
+		room_id TEXT NOT NULL,
+		author_id TEXT NOT NULL,
+		author_name TEXT,
+		text TEXT NOT NULL,
+		format TEXT NOT NULL DEFAULT 'plain',
+		embeds TEXT NOT NULL DEFAULT '[]',
+		publishers TEXT NOT NULL,
+		published_at INTEGER NOT NULL,
+		updated_at INTEGER NOT NULL
+	)`,
+	`CREATE INDEX IF NOT EXISTS items_published ON items (published_at)`,
+	`CREATE TABLE IF NOT EXISTS feeds (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		url TEXT NOT NULL,
+		room_id TEXT NOT NULL,
+		added_by TEXT,
+		title TEXT,
+		etag TEXT,
+		last_modified TEXT,
+		next_poll_at INTEGER NOT NULL DEFAULT 0,
+		failures INTEGER NOT NULL DEFAULT 0,
+		last_error TEXT,
+		last_ok_at INTEGER,
+		notified_failing INTEGER NOT NULL DEFAULT 0,
+		created_at INTEGER NOT NULL,
+		UNIQUE (url, room_id)
+	)`,
+	`CREATE TABLE IF NOT EXISTS feed_seen (feed_id INTEGER NOT NULL, key TEXT NOT NULL, seen_at INTEGER NOT NULL, PRIMARY KEY (feed_id, key))`,
+	`CREATE TABLE IF NOT EXISTS handled (message_id TEXT PRIMARY KEY, at INTEGER NOT NULL)`,
+	`CREATE TABLE IF NOT EXISTS reconcile (message_id TEXT PRIMARY KEY, at INTEGER NOT NULL)`,
+];
+
+export interface Item {
+	message_id: string;
+	room_id: string;
+	author_id: string;
+	author_name: string | null;
+	text: string;
+	format: string;
+	embeds: string;
+	publishers: string[];
+	published_at: number;
+	updated_at: number;
+}
+
+export interface FeedRow {
+	id: number;
+	url: string;
+	room_id: string;
+	added_by: string | null;
+	title: string | null;
+	etag: string | null;
+	last_modified: string | null;
+	next_poll_at: number;
+	failures: number;
+	last_error: string | null;
+	last_ok_at: number | null;
+	notified_failing: number;
+	created_at: number;
+}
+
+export interface RoomRow {
+	room_id: string;
+	title: string | null;
+	private: boolean;
+	parent_room_id: string | null;
+}
+
+function itemFrom(row: Record<string, unknown>): Item {
+	return { ...(row as unknown as Item), publishers: JSON.parse(String(row.publishers)) as string[] };
+}
+
+export class Store {
+	constructor(private sql: Sql) {
+		for (const statement of SCHEMA) sql.exec(statement);
+	}
+
+	get(key: string): string | undefined {
+		const row = this.sql.exec(`SELECT value FROM meta WHERE key = ?`, key).toArray()[0];
+		return row ? String(row.value) : undefined;
+	}
+
+	set(key: string, value: string | undefined): void {
+		if (value === undefined) this.sql.exec(`DELETE FROM meta WHERE key = ?`, key);
+		else this.sql.exec(`INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value`, key, value);
+	}
+
+	getJson<T>(key: string): T | undefined {
+		const raw = this.get(key);
+		return raw === undefined ? undefined : (JSON.parse(raw) as T);
+	}
+
+	setJson(key: string, value: unknown): void {
+		this.set(key, JSON.stringify(value));
+	}
+
+	// Rooms
+
+	room(roomId: string): RoomRow | undefined {
+		const row = this.sql.exec(`SELECT * FROM rooms WHERE room_id = ?`, roomId).toArray()[0];
+		return row ? { room_id: String(row.room_id), title: (row.title as string | null) ?? null, private: Boolean(row.private), parent_room_id: (row.parent_room_id as string | null) ?? null } : undefined;
+	}
+
+	saveRoom(room: { room_id: string; title?: string; private?: boolean; parent_room_id?: string }): void {
+		this.sql.exec(
+			`INSERT INTO rooms (room_id, title, private, parent_room_id) VALUES (?, ?, ?, ?)
+			 ON CONFLICT (room_id) DO UPDATE SET title = excluded.title, private = excluded.private, parent_room_id = excluded.parent_room_id`,
+			room.room_id, room.title ?? null, room.private ? 1 : 0, room.parent_room_id ?? null,
+		);
+	}
+
+	// Published items
+
+	item(messageId: string): Item | undefined {
+		const row = this.sql.exec(`SELECT * FROM items WHERE message_id = ?`, messageId).toArray()[0];
+		return row ? itemFrom(row) : undefined;
+	}
+
+	saveItem(item: Item): void {
+		this.sql.exec(
+			`INSERT INTO items (message_id, room_id, author_id, author_name, text, format, embeds, publishers, published_at, updated_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			 ON CONFLICT (message_id) DO UPDATE SET room_id = excluded.room_id, author_name = excluded.author_name, text = excluded.text,
+			   format = excluded.format, embeds = excluded.embeds, publishers = excluded.publishers, updated_at = excluded.updated_at`,
+			item.message_id, item.room_id, item.author_id, item.author_name, item.text, item.format, item.embeds, JSON.stringify(item.publishers), item.published_at, item.updated_at,
+		);
+	}
+
+	deleteItem(messageId: string): void {
+		this.sql.exec(`DELETE FROM items WHERE message_id = ?`, messageId);
+	}
+
+	latestItems(limit: number): Item[] {
+		return this.sql.exec(`SELECT * FROM items ORDER BY published_at DESC, message_id DESC LIMIT ?`, limit).toArray().map(itemFrom);
+	}
+
+	/** Changes on each publish, edit, and unpublish, for the feed's ETag. */
+	feedVersion(): string {
+		return this.get("feed_version") ?? "0";
+	}
+
+	bumpFeedVersion(now: number): void {
+		this.set("feed_version", String(Math.max(now, Number(this.feedVersion()) + 1)));
+	}
+
+	// Followed feeds
+
+	feeds(roomId?: string): FeedRow[] {
+		const rows = roomId === undefined ? this.sql.exec(`SELECT * FROM feeds ORDER BY id`).toArray() : this.sql.exec(`SELECT * FROM feeds WHERE room_id = ? ORDER BY id`, roomId).toArray();
+		return rows as unknown as FeedRow[];
+	}
+
+	feed(id: number): FeedRow | undefined {
+		return this.sql.exec(`SELECT * FROM feeds WHERE id = ?`, id).toArray()[0] as unknown as FeedRow | undefined;
+	}
+
+	findFeed(url: string, roomId: string): FeedRow | undefined {
+		return this.sql.exec(`SELECT * FROM feeds WHERE url = ? AND room_id = ?`, url, roomId).toArray()[0] as unknown as FeedRow | undefined;
+	}
+
+	addFeed(input: { url: string; room_id: string; added_by: string | null; now: number }): FeedRow {
+		this.sql.exec(`INSERT INTO feeds (url, room_id, added_by, created_at, next_poll_at) VALUES (?, ?, ?, ?, 0) ON CONFLICT (url, room_id) DO NOTHING`, input.url, input.room_id, input.added_by, input.now);
+		return this.findFeed(input.url, input.room_id)!;
+	}
+
+	removeFeed(id: number): void {
+		this.sql.exec(`DELETE FROM feed_seen WHERE feed_id = ?`, id);
+		this.sql.exec(`DELETE FROM feeds WHERE id = ?`, id);
+	}
+
+	updateFeed(id: number, fields: Partial<Omit<FeedRow, "id" | "room_id" | "created_at">>): void {
+		const entries = Object.entries(fields).filter(([, value]) => value !== undefined);
+		if (!entries.length) return;
+		this.sql.exec(`UPDATE feeds SET ${entries.map(([key]) => `${key} = ?`).join(", ")} WHERE id = ?`, ...entries.map(([, value]) => value), id);
+	}
+
+	dueFeeds(now: number, limit: number): FeedRow[] {
+		return this.sql.exec(`SELECT * FROM feeds WHERE next_poll_at <= ? ORDER BY next_poll_at LIMIT ?`, now, limit).toArray() as unknown as FeedRow[];
+	}
+
+	/** The keys of a feed's entries that the bot has seen, or none before its first poll. */
+	seenKeys(feedId: number): Set<string> {
+		return new Set(this.sql.exec(`SELECT key FROM feed_seen WHERE feed_id = ?`, feedId).toArray().map((row) => String(row.key)));
+	}
+
+	markSeen(feedId: number, keys: readonly string[], now: number): void {
+		for (const key of keys) this.sql.exec(`INSERT INTO feed_seen (feed_id, key, seen_at) VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET seen_at = excluded.seen_at`, feedId, key, now);
+	}
+
+	/** Forgets entries that left the feed long ago, so the table stays the size of the feeds. */
+	pruneSeen(feedId: number, before: number): void {
+		this.sql.exec(`DELETE FROM feed_seen WHERE feed_id = ? AND seen_at < ?`, feedId, before);
+	}
+
+	// Commands that the bot already answered, so a catch-up does not answer them again.
+
+	handled(messageId: string): boolean {
+		return this.sql.exec(`SELECT 1 FROM handled WHERE message_id = ?`, messageId).toArray().length > 0;
+	}
+
+	markHandled(messageId: string, now: number): void {
+		this.sql.exec(`INSERT INTO handled (message_id, at) VALUES (?, ?) ON CONFLICT DO NOTHING`, messageId, now);
+		this.sql.exec(`DELETE FROM handled WHERE at < ?`, now - 7 * 24 * 3600_000);
+	}
+
+	// Messages whose confirming reaction may not match their state, because a frame failed.
+
+	markReconcile(messageId: string, now: number): void {
+		this.sql.exec(`INSERT INTO reconcile (message_id, at) VALUES (?, ?) ON CONFLICT DO NOTHING`, messageId, now);
+	}
+
+	takeReconcile(limit: number): string[] {
+		const ids = this.sql.exec(`SELECT message_id FROM reconcile ORDER BY at LIMIT ?`, limit).toArray().map((row) => String(row.message_id));
+		for (const id of ids) this.sql.exec(`DELETE FROM reconcile WHERE message_id = ?`, id);
+		return ids;
+	}
+}

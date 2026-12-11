@@ -1,0 +1,811 @@
+/**
+ * The Publicist Bot: everything but the Worker's routing and the Durable
+ * Object around it (index.ts), so that tests can run it with stand-ins.
+ *
+ * It follows shazow/apron's recipes/bot.md for a webhook bot:
+ *
+ * - On each scheduled run it signs in with its token, sets its name,
+ *   registers its webhook (again, which keeps the endpoint_id), and reads
+ *   `history` from where it last read when the webhook does not carry every
+ *   record (the trigger `records`), so it still sees reactions on servers
+ *   that offer only `mentions`.
+ * - It checks each call's signature, answers the endpoint verification, and
+ *   answers in the response where it can.
+ * - A reaction with the publish emoji publishes the message to the feed,
+ *   and the bot confirms with its own reaction. When nobody's reactions
+ *   hold the emoji any more, the bot takes the message down again.
+ * - A mention is a command (commands.ts).
+ * - On each run it also polls the feeds that are due (rss/poll.ts), and
+ *   posts their new entries in their rooms.
+ */
+
+import { ApronError, hasEmoji, sameAddress, logIdAfter, nextLogId, type HistoryResult, type Message, type ReactionSet, type Records, type Room, type ServerFrame, type SocketFactory, type User, type WebhookParams } from "./apron.ts";
+import { helpText, parseCommand, type Command } from "./commands.ts";
+import type { Config } from "./config.ts";
+import { feedRequest, pollFeed, type PollOutcome } from "./rss/poll.ts";
+import { renderFeed, type FeedMeta } from "./rss/render.ts";
+import type { FeedEntry } from "./rss/parse.ts";
+import { Session } from "./session.ts";
+import type { FeedRow, Item, Store } from "./store.ts";
+import { escapeHtml, escapeMarkdown, redactUrl, shortHash, truncate } from "./text.ts";
+import { checkSignature, verificationResponse } from "./webhook.ts";
+
+/** The triggers that the bot asks for, of those that the server offers (protocol §4.9.2). */
+const WANTED_TRIGGERS = ["mentions", "records"];
+/** Register again at least this often, to see the webhook's state. */
+const REREGISTER_MS = 6 * 3600_000;
+/** Refresh the server's signature keys at most this often (recipes/bot.md step 11). */
+const KEY_REFRESH_MS = 60_000;
+/** History pages that one run reads at most, so one run stays short. */
+const HISTORY_PAGES = 10;
+const HISTORY_LIMIT = 200;
+/** Feeds that one run polls at most: a Worker has a few dozen subrequests. */
+const FEEDS_PER_RUN = 5;
+/** Feeds the bot follows at most. */
+const MAX_FEEDS = 50;
+/** Consecutive failures after which the bot tells the room once. */
+const FAILURES_BEFORE_NOTICE = 8;
+/** How long to remember an entry that left a feed. */
+const SEEN_RETENTION_MS = 30 * 24 * 3600_000;
+/** How long a webhook call may wait for the registration that it verifies. */
+const REGISTRATION_WAIT_MS = 10_000;
+
+export interface BotDeps {
+	config: Config;
+	store: Store;
+	sockets?: SocketFactory;
+	fetcher?: typeof fetch;
+	now?: () => number;
+	log?: (message: string) => void;
+	random?: () => number;
+}
+
+interface Context {
+	session: Session;
+	self: User;
+	users: Map<string, User>;
+	/** Messages that this batch carries, by message_id: the latest snapshot of each. */
+	messages: Map<string, Message>;
+	/** Rooms that this batch lists. */
+	rooms: Map<string, Room>;
+}
+
+class Mutex {
+	private tail: Promise<unknown> = Promise.resolve();
+	run<T>(task: () => Promise<T>): Promise<T> {
+		const result = this.tail.then(task, task);
+		this.tail = result.catch(() => undefined);
+		return result;
+	}
+}
+
+export class PublicistBot {
+	private config: Config;
+	private store: Store;
+	private now: () => number;
+	private log: (message: string) => void;
+	private lock = new Mutex();
+	private registering?: Promise<void>;
+
+	constructor(private deps: BotDeps) {
+		this.config = deps.config;
+		this.store = deps.store;
+		this.now = deps.now ?? Date.now;
+		this.log = deps.log ?? ((message) => console.log(message));
+	}
+
+	private session(inResponse: boolean, callToken?: string, responseFrames?: number): Session {
+		return new Session({ server: this.config.server, token: this.config.token, callToken, inResponse, responseFrames, sockets: this.deps.sockets, log: this.log, onFailed: (frame) => this.onFrameFailed(frame.method, frame.id) });
+	}
+
+	/** A confirming reaction that failed: set it right on the next run. */
+	private onFrameFailed(method: string, id: string | undefined): void {
+		const match = method === "reactions" && id ? /^(?:pub|unpub|fix)-(\d+)-/.exec(id) : null;
+		if (match) this.store.markReconcile(match[1], this.now());
+	}
+
+	private get recordsMode(): boolean {
+		return (this.store.getJson<string[]>("triggers") ?? []).includes("records");
+	}
+
+	// Scheduled runs
+
+	/** One scheduled run: register, catch up, poll the feeds that are due. */
+	async tick(): Promise<void> {
+		await this.lock.run(async () => {
+			const session = this.session(false);
+			try {
+				const conn = await session.connection();
+				const server = await conn.serverFrame();
+				const you = conn.you!;
+				this.store.setJson("you", you);
+				this.saveKeys(server);
+				if (you.name !== this.config.botName) await conn.request("me", { name: this.config.botName });
+				await this.register(session, server);
+				// With `records`, calls keep the read position current and this reads nothing; it catches up
+				// what a call left behind. Without it, this is how the bot sees reactions.
+				await this.catchUp(session, you);
+				this.reconcile(session);
+				await session.finish();
+			} finally {
+				session.close();
+			}
+		});
+		await this.pollFeeds();
+	}
+
+	/** Sends the confirming reaction again for messages where it may have failed, from the published state. */
+	private reconcile(session: Session): void {
+		for (const messageId of this.store.takeReconcile(20)) {
+			const emojis = this.store.item(messageId) ? [this.config.confirmEmoji] : [];
+			session.send({ method: "reactions", id: `fix-${messageId}-${this.now()}`, params: { message_id: messageId, emojis } });
+		}
+	}
+
+	private saveKeys(server: ServerFrame): void {
+		const keys = server.push?.webhook?.signature_keys;
+		if (keys?.length) this.store.setJson("signature_keys", keys);
+		this.store.set("keys_refreshed_at", String(this.now()));
+	}
+
+	private async register(session: Session, server: ServerFrame): Promise<void> {
+		const offered = server.push?.webhook;
+		if (!offered) {
+			this.store.set("webhook_state", "unsupported");
+			this.store.setJson("triggers", []);
+			return;
+		}
+		const triggers = WANTED_TRIGGERS.filter((trigger) => offered.triggers.includes(trigger));
+		const unchanged = this.store.get("webhook_url") === this.config.webhookUrl && JSON.stringify(this.store.getJson("triggers")) === JSON.stringify(triggers);
+		const fresh = this.now() - Number(this.store.get("registered_at") ?? 0) < REREGISTER_MS;
+		if (unchanged && fresh && this.store.get("endpoint_id") && this.store.get("webhook_state") === "on") return;
+		if (!triggers.length) {
+			this.store.set("webhook_state", "unsupported");
+			this.store.setJson("triggers", []);
+			return;
+		}
+		let release!: () => void;
+		this.registering = new Promise<void>((resolve) => (release = resolve));
+		try {
+			const result = await session.request<{ endpoint_id?: string; state?: string; reason?: string }>("push_register", { kind: "webhook", url: this.config.webhookUrl, triggers, mode: "full" });
+			// Save the endpoint_id before anything else: the verification can come right away.
+			if (result.endpoint_id) this.store.set("endpoint_id", result.endpoint_id);
+			this.store.set("webhook_url", this.config.webhookUrl);
+			this.store.setJson("triggers", triggers);
+			this.store.set("webhook_state", result.state ?? "on");
+			this.store.set("registered_at", String(this.now()));
+			if (result.reason) this.log(`webhook ${result.state}: ${result.reason}`);
+		} finally {
+			release();
+			this.registering = undefined;
+		}
+	}
+
+	/**
+	 * Reads `history` of every joined room after where the bot last read
+	 * (protocol §4.3.5), and applies it. Without a position, it starts at the
+	 * newest record, so a new bot does not act on old reactions. Returns
+	 * whether it read to the end; one run reads at most HISTORY_PAGES pages.
+	 */
+	private async catchUp(session: Session, self: User): Promise<boolean> {
+		const checkpoint = this.store.get("checkpoint");
+		if (checkpoint === undefined) {
+			const latest = await session.request<HistoryResult>("history", { limit: 1 });
+			this.store.set("checkpoint", latest.latest_log_id ?? "0");
+			return true;
+		}
+		let after = nextLogId(checkpoint);
+		for (let page = 0; page < HISTORY_PAGES; page++) {
+			let result: HistoryResult;
+			try {
+				result = await session.request<HistoryResult>("history", { after, limit: HISTORY_LIMIT });
+			} catch (error) {
+				if (error instanceof ApronError && error.code === -32601) {
+					this.log("server does not read history across rooms; reactions reach the bot only through the webhook");
+					return true;
+				}
+				throw error;
+			}
+			// History before the effective lower bound is gone (§4.3.3): start there.
+			if (result.history_log_id && logIdAfter(result.history_log_id, after)) after = result.history_log_id;
+			if (!result.last_log_id) {
+				this.store.set("checkpoint", logIdAfter(result.latest_log_id, checkpoint) ? result.latest_log_id : checkpoint);
+				return true;
+			}
+			await this.apply(result, { session, self, users: new Map(), messages: new Map(), rooms: new Map() });
+			// Send what the page decided before moving past it, so a later failure does not lose it.
+			if (!session.inResponse) await session.flush();
+			this.store.set("checkpoint", result.last_log_id);
+			if (!result.more) return true;
+			after = nextLogId(result.last_log_id);
+		}
+		return false;
+	}
+
+	// Webhook calls
+
+	async handleWebhook(request: Request): Promise<Response> {
+		if (request.method !== "POST") return new Response("Method not allowed", { status: 405, headers: { Allow: "POST" } });
+		const body = await request.text();
+		let endpointId = this.store.get("endpoint_id");
+		if (!endpointId && this.registering) {
+			// The verification can come before the push_register result (recipes/bot.md step 9).
+			await Promise.race([this.registering, new Promise((resolve) => setTimeout(resolve, REGISTRATION_WAIT_MS))]);
+			endpointId = this.store.get("endpoint_id");
+		}
+		if (!endpointId) return new Response("Not registered yet", { status: 503, headers: { "Retry-After": "10" } });
+
+		const signed = {
+			endpointId,
+			webhookId: request.headers.get("webhook-id"),
+			timestamp: request.headers.get("webhook-timestamp"),
+			signature: request.headers.get("webhook-signature"),
+			body,
+			nowMs: this.now(),
+		};
+		let check = await checkSignature({ ...signed, keys: this.store.getJson<string[]>("signature_keys") ?? [] });
+		if (check === "unknown_key" && this.now() - Number(this.store.get("keys_refreshed_at") ?? 0) > KEY_REFRESH_MS) {
+			// The server may have changed its keys: read them again, at most once a minute.
+			const session = this.session(false);
+			try {
+				this.saveKeys(await (await session.connection()).serverFrame());
+			} catch (error) {
+				this.log(`could not refresh the signature keys: ${error instanceof Error ? error.message : String(error)}`);
+			} finally {
+				session.close();
+			}
+			check = await checkSignature({ ...signed, keys: this.store.getJson<string[]>("signature_keys") ?? [] });
+		}
+		if (check !== "valid") return new Response("Signature does not verify", { status: 401 });
+
+		let frame: { method?: string; params?: WebhookParams };
+		try {
+			frame = JSON.parse(body);
+		} catch {
+			return new Response("Body is not JSON", { status: 400 });
+		}
+		const params = frame.params;
+		if (frame.method !== "webhook" || !params || !sameAddress(params.server, this.config.server)) return new Response("Call is not for this bot", { status: 401 });
+
+		const challenge = request.headers.get("webhook-challenge");
+		if (challenge !== null) {
+			const key = (this.store.getJson<string[]>("signature_keys") ?? [])[0];
+			const answer = key ? await verificationResponse(key, endpointId, challenge) : null;
+			if (!answer) return new Response("No signature key", { status: 503, headers: { "Retry-After": "10" } });
+			return new Response(null, { status: 200, headers: { "webhook-challenge-response": answer } });
+		}
+		if (params.errors) {
+			for (const error of params.errors) {
+				this.log(`frame ${error.id ?? "(not a frame)"} failed: ${error.error.code} ${error.error.message}`);
+				// The error call does not say the method; only reaction frames have these ids.
+				this.onFrameFailed("reactions", error.id);
+			}
+			return new Response(null, { status: 204 });
+		}
+		if (params.skipped) this.log(`server skipped ${params.skipped} calls for a limit`);
+
+		try {
+			const text = await this.lock.run(() => this.handleCall(params));
+			return new Response(text, { status: 200, headers: { "Content-Type": "application/jsonl" } });
+		} catch (error) {
+			this.log(`call failed: ${error instanceof Error ? error.stack ?? error.message : String(error)}`);
+			return new Response("Try again later", { status: 503, headers: { "Retry-After": "30" } });
+		}
+	}
+
+	private async handleCall(params: WebhookParams): Promise<string> {
+		this.store.setJson("you", params.you);
+		const messageCount = params.messages?.length ?? 0;
+		const session = this.session(true, params.token, Math.max(2, 2 * messageCount));
+		try {
+			const context: Context = { session, self: params.you, users: new Map((params.users ?? []).map((user) => [user.user_id, user])), messages: new Map(), rooms: new Map() };
+			for (const room of [...(params.rooms ?? []), ...(params.joined ?? [])]) context.rooms.set(room.room_id, room);
+			let caughtUp = true;
+			try {
+				if (this.recordsMode) {
+					// A call that does not follow on from where the bot last read means that calls were missed (§4.9.4).
+					const checkpoint = this.store.get("checkpoint");
+					if (checkpoint !== undefined && (params.since === undefined || logIdAfter(params.since, checkpoint))) caughtUp = await this.catchUp(session, params.you);
+				}
+				await this.apply(params, context);
+			} catch (error) {
+				// The state already says what was decided: send it before the call fails, as a retry will not decide it again.
+				await session.flush().catch(() => undefined);
+				throw error;
+			}
+			// Move past the call only when nothing before it is left to read; the next run reads the rest.
+			if (this.recordsMode && caughtUp && params.last_log_id && logIdAfter(params.last_log_id, this.store.get("checkpoint"))) this.store.set("checkpoint", params.last_log_id);
+			return await session.finish();
+		} finally {
+			session.close();
+		}
+	}
+
+	// Records
+
+	/** Applies records in log order, as any client does (§2.3). */
+	private async apply(records: Records, context: Context): Promise<void> {
+		for (const room of records.rooms ?? []) {
+			context.rooms.set(room.room_id, room);
+			if (room.title !== undefined || room.private !== undefined) this.store.saveRoom(room);
+		}
+		for (const room of context.rooms.values()) if (room.title !== undefined || room.private !== undefined) this.store.saveRoom(room);
+		for (const message of records.messages ?? []) {
+			if (!message.message_id) continue;
+			const kept = context.messages.get(message.message_id);
+			if (!kept || logIdAfter(message.log_id, kept.log_id)) context.messages.set(message.message_id, message);
+		}
+		type Entry = { logId: number; message?: Message; reactions?: ReactionSet };
+		const timeline: Entry[] = [
+			...(records.messages ?? []).map((message) => ({ logId: Number(message.log_id ?? message.message_id), message })),
+			...(records.reactions ?? []).map((reactions) => ({ logId: Number(reactions.log_id), reactions })),
+		].sort((a, b) => a.logId - b.logId);
+		for (const entry of timeline) {
+			if (entry.message) await this.onMessage(entry.message, context);
+			else if (entry.reactions) await this.onReactions(entry.reactions, context);
+		}
+	}
+
+	private async onMessage(message: Message, context: Context): Promise<void> {
+		const messageId = message.message_id;
+		if (!messageId) return;
+		const item = this.store.item(messageId);
+		if (item && logIdAfter(message.log_id, messageId)) {
+			if (message.deleted) {
+				this.store.deleteItem(messageId);
+				this.store.bumpFeedVersion(this.now());
+			} else if (message.body) {
+				this.store.saveItem({ ...item, ...this.itemContent(message), room_id: message.room_id ?? item.room_id, updated_at: this.now() });
+				this.store.bumpFeedVersion(this.now());
+			}
+		}
+		// A new message that mentions the bot is a command.
+		if (message.deleted || message.log_id !== messageId || !message.body) return;
+		if (!message.body.mentions?.includes(context.self.user_id)) return;
+		const from = context.users.get(message.from.user_id) ?? message.from;
+		if (from.user_id === context.self.user_id || from.roles?.includes("bot")) return;
+		if (this.store.handled(messageId)) return;
+		this.store.markHandled(messageId, this.now());
+		await this.onCommand(message, from, context);
+	}
+
+	private itemContent(message: Message): Pick<Item, "text" | "format" | "embeds" | "author_name"> {
+		return {
+			text: message.body?.text ?? "",
+			format: message.body?.format === "markdown" ? "markdown" : "plain",
+			embeds: JSON.stringify((message.body?.embeds ?? []).map(({ kind, title, url, og }) => ({ kind, title, url, og }))),
+			author_name: message.from.name ?? null,
+		};
+	}
+
+	private async onReactions(set: ReactionSet, context: Context): Promise<void> {
+		for (const { from, emojis } of set.reactions) {
+			if (from.user_id === context.self.user_id) continue;
+			const has = hasEmoji(emojis, this.config.publishEmoji);
+			const item = this.store.item(set.message_id);
+			if (has && !item) {
+				await this.publish(set, from, context);
+			} else if (has && item && !item.publishers.includes(from.user_id)) {
+				// Only people who may publish keep a message published; others' reactions are ignored.
+				if (await this.hasRole(this.config.publishRoles, from, set.room_id, context)) this.store.saveItem({ ...item, publishers: [...item.publishers, from.user_id] });
+			} else if (!has && item?.publishers.includes(from.user_id)) {
+				const publishers = item.publishers.filter((id) => id !== from.user_id);
+				if (publishers.length) {
+					this.store.saveItem({ ...item, publishers });
+					continue;
+				}
+				this.store.deleteItem(set.message_id);
+				this.store.bumpFeedVersion(this.now());
+				context.session.send({ method: "reactions", id: `unpub-${set.message_id}-${set.log_id}`, params: { message_id: set.message_id, emojis: [] } });
+			}
+		}
+	}
+
+	private async publish(set: ReactionSet, from: User, context: Context): Promise<void> {
+		const roomId = set.room_id;
+		const refusal = await this.publishRefusal(roomId, from, context);
+		if (refusal) {
+			this.log(`not publishing ${set.message_id} for ${from.user_id}: ${refusal}`);
+			return;
+		}
+		const message = context.messages.get(set.message_id) ?? (await this.readMessage(roomId, set.message_id, set.log_id, context));
+		if (!message || message.deleted || !message.body) {
+			this.log(`not publishing ${set.message_id}: message not found`);
+			return;
+		}
+		if (message.from.user_id === context.self.user_id) {
+			this.log(`not publishing ${set.message_id}: the bot's own message`);
+			return;
+		}
+		const now = this.now();
+		this.store.saveItem({
+			message_id: set.message_id,
+			room_id: message.room_id ?? roomId,
+			author_id: message.from.user_id,
+			...this.itemContent(message),
+			publishers: [from.user_id],
+			published_at: now,
+			updated_at: now,
+		});
+		this.store.bumpFeedVersion(now);
+		context.session.send({ method: "reactions", id: `pub-${set.message_id}-${set.log_id}`, params: { message_id: set.message_id, emojis: [this.config.confirmEmoji] } });
+	}
+
+	/** Why a user may not publish from a room, or undefined when they may. */
+	private async publishRefusal(roomId: string, from: User, context: Context): Promise<string | undefined> {
+		const room = await this.roomInfo(roomId, context);
+		const parent = room?.parent_room_id ? await this.roomInfo(room.parent_room_id, context) : undefined;
+		if (this.config.publishRooms.length && !this.config.publishRooms.includes(roomId) && !(room?.parent_room_id && this.config.publishRooms.includes(room.parent_room_id))) return "room is not in PUBLISH_ROOMS";
+		if (!this.config.publishPrivate && (room?.private || parent?.private)) return "room is private";
+		if (!this.config.publishPrivate && !room) return "room is unknown, so it may be private";
+		if (!(await this.hasRole(this.config.publishRoles, from, roomId, context))) return "user has none of PUBLISH_ROLES";
+		return undefined;
+	}
+
+	private async roomInfo(roomId: string, context: Context): Promise<{ private: boolean; parent_room_id?: string | null; title?: string | null } | undefined> {
+		const known = context.rooms.get(roomId);
+		if (known && known.private !== undefined) return { private: Boolean(known.private), parent_room_id: known.parent_room_id, title: known.title };
+		const stored = this.store.room(roomId);
+		if (stored) return stored;
+		try {
+			const result = await context.session.request<{ joined?: Room[]; not_joined?: Room[] }>("room_list", { room_id: roomId });
+			const room = [...(result.joined ?? []), ...(result.not_joined ?? [])].find((entry) => entry.room_id === roomId);
+			if (!room) return undefined;
+			this.store.saveRoom(room);
+			context.rooms.set(roomId, room);
+			return { private: Boolean(room.private), parent_room_id: room.parent_room_id, title: room.title };
+		} catch (error) {
+			this.log(`room_list ${roomId} failed: ${error instanceof Error ? error.message : String(error)}`);
+			return undefined;
+		}
+	}
+
+	/** Whether a user has one of `roles`; any user when `roles` is empty. Bots never do. */
+	private async hasRole(roles: readonly string[], from: User, roomId: string, context: Context): Promise<boolean> {
+		let user = context.users.get(from.user_id);
+		if (!user && roles.length) {
+			// Recorded objects may leave roles out (§3.3.1): read the member's current object.
+			try {
+				const result = await context.session.request<{ users?: User[] }>("room_list", { room_id: roomId, members: true, user_id: from.user_id });
+				user = result.users?.find((entry) => entry.user_id === from.user_id);
+				if (user) context.users.set(user.user_id, user);
+			} catch (error) {
+				this.log(`room_list members ${roomId} failed: ${error instanceof Error ? error.message : String(error)}`);
+			}
+		}
+		const userRoles = (user ?? from).roles ?? [];
+		if (userRoles.includes("bot")) return false;
+		return !roles.length || roles.some((role) => userRoles.includes(role));
+	}
+
+	/**
+	 * A message's newest snapshot up to `before`: the room's log from the
+	 * message's creation (§4.3.1), which a server may compact to the last
+	 * snapshot of each message (§4.3.4). Reads a few pages at most.
+	 */
+	private async readMessage(roomId: string, messageId: string, before: string, context: Context): Promise<Message | undefined> {
+		let found: Message | undefined;
+		let after = messageId;
+		for (let page = 0; page < 5; page++) {
+			const result = await context.session.request<HistoryResult>("history", { room_id: roomId, after, before, limit: HISTORY_LIMIT });
+			for (const message of result.messages ?? []) {
+				if (message.message_id === messageId && (!found || !logIdAfter(found.log_id, message.log_id))) found = message;
+			}
+			if (!result.more || !result.last_log_id) break;
+			after = nextLogId(result.last_log_id);
+		}
+		return found;
+	}
+
+	/** Whether a user can see a room: a member of it, as the server lists it to the bot. */
+	private async isMember(roomId: string, userId: string, context: Context): Promise<boolean> {
+		try {
+			const result = await context.session.request<{ joined?: Room[]; not_joined?: Room[]; users?: User[] }>("room_list", { room_id: roomId, members: true, user_id: userId });
+			const room = [...(result.joined ?? []), ...(result.not_joined ?? [])].find((entry) => entry.room_id === roomId) as (Room & { members?: User[] }) | undefined;
+			return Boolean(room && ((room.members ?? []).some((member) => member.user_id === userId) || (result.users ?? []).some((user) => user.user_id === userId)));
+		} catch (error) {
+			this.log(`room_list ${roomId} failed: ${error instanceof Error ? error.message : String(error)}`);
+			return false;
+		}
+	}
+
+	// Commands
+
+	private async onCommand(message: Message, from: User, context: Context): Promise<void> {
+		const command = parseCommand(message.body?.text ?? "", context.self.user_id);
+		const roomId = message.room_id ?? "";
+		let reply: string;
+		try {
+			reply = await this.runCommand(command, roomId, from, context);
+		} catch (error) {
+			this.log(`command failed: ${error instanceof Error ? error.stack ?? error.message : String(error)}`);
+			reply = "Something went wrong. Try again later.";
+		}
+		context.session.send({
+			method: "message",
+			id: `a-${message.message_id}`,
+			params: { room_id: message.room_id, reply_to: { message_id: message.message_id }, body: { text: reply, format: "markdown" } },
+		});
+	}
+
+	private async runCommand(command: Command, roomId: string, from: User, context: Context): Promise<string> {
+		if (command.kind === "help") return helpText(context.self.user_id, this.config.publishEmoji, this.config.confirmEmoji);
+		if (command.kind === "published") {
+			if (this.config.feedAccess === "private") return "My feed is private. Its owner gives each reader a key of their own.";
+			return `My feed: ${this.config.publicUrl}/feed.xml`;
+		}
+		const target = command.roomId ?? roomId;
+		// Another room only for people in it, so nobody posts into or lists a room that they cannot see.
+		if (target !== roomId && !(await this.isMember(target, from.user_id, context))) return `You can only manage the feeds of rooms that you are in, and #${target} is not one of them.`;
+		if (command.kind === "feed_list") {
+			const feeds = this.store.feeds(target);
+			if (!feeds.length) return `I post no feeds in #${target}.`;
+			return [`Feeds that I post in #${target}:`, ...feeds.map((feed, index) => `${index + 1}. ${this.describeFeed(feed)}`)].join("\n");
+		}
+		if (!(await this.hasRole(this.config.commandRoles, from, roomId, context))) return `Only people with the role ${this.config.commandRoles.map((role) => `\`${role}\``).join(" or ")} can change my feeds.`;
+		if (command.kind === "feed_remove") {
+			const feeds = this.store.feeds(target);
+			const index = /^\d+$/.test(command.target) ? Number(command.target) - 1 : -1;
+			const feed = feeds[index] ?? feeds.find((entry) => entry.url === command.target || redactUrl(entry.url) === redactUrl(command.target));
+			if (!feed) return `I post no such feed in #${target}. \`feed list\` shows them.`;
+			if (feed.added_by === "config") return "That feed is in my configuration (FEEDS); its owner removes it there.";
+			this.store.removeFeed(feed.id);
+			return `I stopped posting ${this.describeFeed(feed)} in #${target}.`;
+		}
+		// feed_add
+		try {
+			feedRequest(command.url, this.config.allowInsecure);
+		} catch (error) {
+			return error instanceof Error ? error.message : String(error);
+		}
+		const existing = this.store.findFeed(command.url, target);
+		if (existing) return `I already post ${this.describeFeed(existing)} in #${target}.`;
+		if (this.store.feeds().length >= MAX_FEEDS) return `I already follow ${MAX_FEEDS} feeds, my limit.`;
+		const feed = this.store.addFeed({ url: command.url, room_id: target, added_by: from.user_id, now: this.now() });
+		let outcome: PollOutcome;
+		try {
+			outcome = await this.pollOne(feed, { quiet: true });
+		} catch (error) {
+			this.store.removeFeed(feed.id);
+			throw error;
+		}
+		if (outcome.kind === "failed" || outcome.kind === "gone") {
+			this.store.removeFeed(feed.id);
+			return `I could not read that feed: ${outcome.kind === "gone" ? "HTTP 410, it is gone" : outcome.error}.`;
+		}
+		const saved = this.store.feed(feed.id) ?? this.store.findFeed(outcome.url, target) ?? feed;
+		const count = outcome.kind === "updated" ? outcome.feed.entries.length : 0;
+		return `I follow ${this.describeFeed(saved)} now (${count} ${count === 1 ? "entry" : "entries"} so far), and post its new entries in #${target}. I check it at most every ${Math.round(this.config.pollMinMs / 60_000)} minutes.`;
+	}
+
+	private describeFeed(feed: FeedRow): string {
+		const name = feed.title ? `**${escapeMarkdown(feed.title)}** (${redactUrl(feed.url)})` : redactUrl(feed.url);
+		return feed.failures ? `${name}, failing: ${feed.last_error ?? "unknown error"}` : name;
+	}
+
+	// Feeds that the bot follows
+
+	private syncStaticFeeds(): void {
+		const configured = new Set(this.config.staticFeeds.map((feed) => `${feed.room_id}\n${feed.url}`));
+		for (const feed of this.store.feeds()) if (feed.added_by === "config" && !configured.has(`${feed.room_id}\n${feed.url}`)) this.store.removeFeed(feed.id);
+		for (const feed of this.config.staticFeeds) if (!this.store.findFeed(feed.url, feed.room_id)) this.store.addFeed({ ...feed, added_by: "config", now: this.now() });
+	}
+
+	async pollFeeds(): Promise<void> {
+		this.syncStaticFeeds();
+		const due = this.store.dueFeeds(this.now(), FEEDS_PER_RUN);
+		if (!due.length) return;
+		const session = this.session(false);
+		try {
+			for (const feed of due) {
+				try {
+					await this.pollOne(feed, { session });
+				} catch (error) {
+					this.log(`feed ${feed.id} failed: ${error instanceof Error ? error.stack ?? error.message : String(error)}`);
+				}
+			}
+			await session.finish();
+		} finally {
+			session.close();
+		}
+	}
+
+	/**
+	 * Polls one feed and records the outcome. With `quiet`, as on its first
+	 * poll, it marks every entry seen and posts nothing.
+	 */
+	private async pollOne(feed: FeedRow, options: { session?: Session; quiet?: boolean }): Promise<PollOutcome> {
+		const now = this.now();
+		const outcome = await pollFeed(feed, {
+			userAgent: this.config.userAgent,
+			minMs: this.config.pollMinMs,
+			maxMs: this.config.pollMaxMs,
+			allowInsecure: this.config.allowInsecure,
+			now,
+			fetcher: this.deps.fetcher,
+			random: this.deps.random,
+		});
+		const post = (text: string, id: string) => options.session?.send({ method: "message", id, params: { room_id: feed.room_id, body: { text, format: "markdown" } } });
+		// Removed while it was fetched: forget the outcome.
+		if (!this.store.feed(feed.id)) return outcome;
+		if (outcome.kind !== "gone" && outcome.url !== feed.url) {
+			const duplicate = this.store.findFeed(outcome.url, feed.room_id);
+			if (feed.added_by === "config") {
+				// FEEDS is matched by its URL: keep it, and tell the owner to update the configuration.
+				this.log(`FEEDS: ${redactUrl(feed.url)} moved permanently to ${redactUrl(outcome.url)}; update the configuration`);
+				outcome.url = feed.url;
+			} else if (duplicate && duplicate.id !== feed.id) {
+				// It moved to a feed that this room already follows: keep that one.
+				this.store.removeFeed(feed.id);
+				return outcome;
+			}
+		}
+		switch (outcome.kind) {
+			case "gone":
+				this.store.removeFeed(feed.id);
+				post(`${this.describeFeed(feed)} is gone (HTTP 410), so I stopped following it.`, `rss-gone-${feed.id}`);
+				return outcome;
+			case "failed": {
+				const failures = feed.failures + 1;
+				this.store.updateFeed(feed.id, { url: outcome.url, failures, last_error: outcome.error, next_poll_at: outcome.nextPollAt });
+				if (failures >= FAILURES_BEFORE_NOTICE && !feed.notified_failing) {
+					this.store.updateFeed(feed.id, { notified_failing: 1 });
+					const since = feed.last_ok_at ? ` since ${new Date(feed.last_ok_at).toISOString().slice(0, 10)}` : "";
+					post(`I could not read ${this.describeFeed({ ...feed, failures: 0 })}${since}: ${outcome.error}. I keep trying, less often.`, `rss-failing-${feed.id}-${failures}`);
+				}
+				return outcome;
+			}
+			case "not_modified":
+				this.store.updateFeed(feed.id, { url: outcome.url, failures: 0, last_error: null, notified_failing: 0, last_ok_at: now, next_poll_at: outcome.nextPollAt, etag: outcome.etag, last_modified: outcome.lastModified });
+				return outcome;
+			case "updated": {
+				this.store.updateFeed(feed.id, {
+					url: outcome.url,
+					title: outcome.feed.title ?? feed.title,
+					// Replace the validators after every 200, also with none.
+					etag: outcome.etag,
+					last_modified: outcome.lastModified,
+					failures: 0,
+					last_error: null,
+					notified_failing: 0,
+					last_ok_at: now,
+					next_poll_at: outcome.nextPollAt,
+				});
+				const seen = this.store.seenKeys(feed.id);
+				const first = feed.last_ok_at === null && seen.size === 0;
+				const fresh = outcome.feed.entries.filter((entry) => !seen.has(entry.key));
+				this.store.markSeen(feed.id, outcome.feed.entries.map((entry) => entry.key), now);
+				this.store.pruneSeen(feed.id, now - SEEN_RETENTION_MS);
+				if (first || options.quiet || !fresh.length) return outcome;
+				// Oldest first; entries without a date keep the feed's order, newest at the top.
+				const ordered = fresh.map((entry, index) => ({ entry, index })).sort((a, b) => (a.entry.publishedMs ?? -a.index) - (b.entry.publishedMs ?? -b.index) || b.index - a.index).map(({ entry }) => entry);
+				const shown = ordered.slice(-this.config.postsPerPoll);
+				const skipped = ordered.length - shown.length;
+				const feedName = outcome.feed.title ?? feed.title ?? redactUrl(feed.url);
+				if (skipped > 0) post(`${skipped} more ${skipped === 1 ? "entry" : "entries"} in **${escapeMarkdown(feedName)}** came at once; here are the latest ${shown.length}.`, `rss-${feed.id}-skip-${await shortHash(ordered[0].key)}`);
+				for (const entry of shown) post(formatEntry(entry, feedName, outcome.feed.link), `rss-${feed.id}-${await shortHash(entry.key)}`);
+				return outcome;
+			}
+		}
+	}
+
+	// The bot's own feed
+
+	feedMeta(): FeedMeta {
+		return {
+			title: this.config.feedTitle,
+			description: this.config.feedDescription,
+			link: `${this.config.publicUrl}/`,
+			selfUrl: `${this.config.publicUrl}/feed.xml`,
+			server: this.config.server,
+			guidPrefix: `${this.config.publicUrl}/#`,
+			itemLinks: this.config.itemLinks,
+			ttlMinutes: 30,
+			generator: this.config.userAgent,
+		};
+	}
+
+	/** Whether a request may read the feed: always when it is public, else with one of FEED_KEYS. */
+	feedReader(request: Request): string | undefined {
+		if (this.config.feedAccess === "public") return "public";
+		const url = new URL(request.url);
+		const candidates: string[] = [];
+		const query = url.searchParams.get("key");
+		if (query) candidates.push(query);
+		const auth = request.headers.get("authorization");
+		if (auth?.startsWith("Basic ")) {
+			try {
+				const decoded = atob(auth.slice(6).trim());
+				candidates.push(decoded.slice(decoded.indexOf(":") + 1));
+			} catch {
+				// Not base64.
+			}
+		}
+		for (const candidate of candidates) for (const key of this.config.feedKeys) if (constantTimeEqual(candidate, key.key)) return key.name;
+		return undefined;
+	}
+
+	async serveFeed(request: Request): Promise<Response> {
+		if (request.method !== "GET" && request.method !== "HEAD") return new Response("Method not allowed", { status: 405, headers: { Allow: "GET, HEAD" } });
+		const reader = this.feedReader(request);
+		const isPrivate = this.config.feedAccess === "private";
+		if (!reader) return new Response("This feed needs a key", { status: 401, headers: { "WWW-Authenticate": `Basic realm="${this.config.feedTitle.replace(/"/g, "")}", charset="UTF-8"`, "Cache-Control": "no-store" } });
+		const meta = this.feedMeta();
+		const version = this.store.feedVersion();
+		const etag = `"${version}-${(await shortHash(JSON.stringify(meta))).slice(0, 8)}"`;
+		const lastModified = new Date(Number(version) || 0).toUTCString();
+		const headers: Record<string, string> = {
+			"Content-Type": "application/rss+xml; charset=utf-8",
+			ETag: etag,
+			"Last-Modified": lastModified,
+			"Cache-Control": isPrivate ? "private, max-age=300" : "public, max-age=300",
+			"Access-Control-Allow-Origin": isPrivate ? "null" : "*",
+		};
+		if (isPrivate) {
+			headers["X-Robots-Tag"] = "noindex, nofollow";
+			headers["Referrer-Policy"] = "no-referrer";
+			headers.Vary = "Authorization";
+		}
+		const inm = request.headers.get("if-none-match");
+		const ims = request.headers.get("if-modified-since");
+		if (inm ? inm.split(",").some((tag) => tag.trim().replace(/^W\//, "") === etag) : ims !== null && Date.parse(ims) >= Date.parse(lastModified)) {
+			return new Response(null, { status: 304, headers });
+		}
+		const body = renderFeed(meta, this.store.latestItems(this.config.feedMaxItems), (roomId) => this.store.room(roomId));
+		return new Response(request.method === "HEAD" ? null : body, { status: 200, headers });
+	}
+
+	serveIndex(): Response {
+		const title = escapeHtml(this.config.feedTitle);
+		const isPublic = this.config.feedAccess === "public";
+		const feedUrl = escapeHtml(`${this.config.publicUrl}/feed.xml`);
+		const html = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${title}</title>
+${isPublic ? `<link rel="alternate" type="application/rss+xml" title="${title}" href="${feedUrl}">` : `<meta name="robots" content="noindex">`}
+<style>body{font:16px/1.5 system-ui,sans-serif;max-width:40rem;margin:3rem auto;padding:0 1rem}</style>
+</head><body>
+<h1>${title}</h1>
+<p>${escapeHtml(this.config.feedDescription)}</p>
+${isPublic ? `<p>Subscribe: <a href="${feedUrl}">${feedUrl}</a></p>` : `<p>This feed is private. Its owner gives each reader a key.</p>`}
+<p><small>${escapeHtml(this.config.botName)}, an <a href="https://github.com/apron-chat/apron-pub-bot">Apron</a> bot.</small></p>
+</body></html>`;
+		return new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8" } });
+	}
+}
+
+/** A feed entry as a chat message. Entries from another Publicist Bot show their author and room. */
+export function formatEntry(entry: FeedEntry, feedName: string, rawFeedLink?: string): string {
+	const feedLink = rawFeedLink && markdownUrl(rawFeedLink);
+	entry = { ...entry, link: entry.link && markdownUrl(entry.link) };
+	const source = feedLink ? `[${escapeMarkdown(feedName)}](${feedLink})` : `**${escapeMarkdown(feedName)}**`;
+	const apron = entry.apron;
+	if (apron?.text) {
+		const who = escapeMarkdown(apron.author_name ?? apron.author_id ?? entry.author ?? "Someone");
+		const where = apron.room_title ? ` in *${escapeMarkdown(apron.room_title)}*` : "";
+		const quoted = truncate(apron.text, 1500)
+			.split("\n")
+			.map((line) => `> ${apron.format === "markdown" ? line : escapeMarkdown(line)}`)
+			.join("\n");
+		const link = entry.link ? ` ([open](${entry.link}))` : "";
+		return `**${who}**${where}, via ${source}${link}:\n${quoted}`;
+	}
+	const title = entry.title ? escapeMarkdown(entry.title) : "New entry";
+	const lines = [entry.link ? `**[${title}](${entry.link})**` : `**${title}**`];
+	if (entry.summary && entry.summary !== entry.title) lines.push(escapeMarkdown(truncate(entry.summary, 300)));
+	lines.push(`— ${source}${entry.author ? `, ${escapeMarkdown(entry.author)}` : ""}`);
+	return lines.join("\n");
+}
+
+/** A URL that stays one link destination in CommonMark: the characters that end or nest one percent-encoded. */
+export function markdownUrl(url: string): string {
+	return url.replace(/[()[\]<>\s"'`\\]/g, (char) => `%${char.charCodeAt(0).toString(16).toUpperCase().padStart(2, "0")}`);
+}
+
+function constantTimeEqual(a: string, b: string): boolean {
+	const left = new TextEncoder().encode(a);
+	const right = new TextEncoder().encode(b);
+	let difference = left.length ^ right.length;
+	for (let index = 0; index < Math.max(left.length, right.length); index++) difference |= (left[index] ?? 0) ^ (right[index] ?? 0);
+	return difference === 0;
+}

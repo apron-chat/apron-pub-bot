@@ -1,0 +1,3 @@
+# Copy to .dev.vars for `wrangler dev`.
+BOT_TOKEN = "the bot account's bearer token"
+# FEED_KEYS = "alice=a-long-random-key-for-alice,bob=another-long-random-key"
