@@ -249,11 +249,13 @@ describe("LINK_EMOJI", () => {
 		expect(xml).not.toContain("Look at this");
 		expect(xml).not.toContain("apron:text");
 		expect(apron.sentBy("reactions").map((frame) => frame.params.emojis)).toEqual([["✅"]]);
-		expect(announced(apron).map((post) => post.body?.text)).toEqual(["**[Garden post](https://garden.test/post)**\nHow to grow\n— [Test Chat](https://bot.test/feed.xml), Bob in *General*"]);
-		// Another bot that follows the feed reposts the link, not the post.
-		const repost = formatEntry((await parseFeed(xml)).entries[0], "Test Chat");
-		expect(repost).toContain("**[Garden post](https://garden.test/post)**");
-		expect(repost).not.toContain("Look at this");
+		const original = `https://link.apron.chat/#server=wss://chat.test/ws&room=general&message=${message.message_id}`;
+		expect(xml).toContain(`Shared by Bob in General, Nov 14, 2023, 22:13 UTC · &lt;a href=&quot;${original.replaceAll("&", "&amp;amp;")}&quot;&gt;Original post&lt;/a&gt;`);
+		expect(xml).toContain('<media:content url="https://garden.test/img.png" medium="image"><media:description type="plain">A garden</media:description></media:content>');
+		const line = `**[Garden post](https://garden.test/post)**\nHow to grow\n— [Test Chat](https://bot.test/feed.xml), shared by Bob in *General* · [original post](${original})`;
+		expect(announced(apron).map((post) => post.body?.text)).toEqual([line]);
+		// Another bot that follows the feed reposts the link, not the post, as the announcement reads.
+		expect(formatEntry((await parseFeed(xml)).entries[0], "Test Chat", "https://bot.test/feed.xml")).toBe(line);
 
 		// 📣 as well: the full post, in the feed and the announcement.
 		apron.react("alice", message.message_id!, ["🔗", "📣"]);
@@ -300,7 +302,7 @@ describe("ANNOUNCE_ROOM", () => {
 		await bot.tick();
 		expect(announcements(apron)).toHaveLength(1);
 		const [posted] = announcements(apron);
-		expect(posted.body?.text).toBe(`**Bob** in *General*, via [Test Chat](https://bot.test/feed.xml) ([open](https://link.apron.chat/#server=wss://chat.test/ws&room=general&message=${message.message_id})):\n> Big *news*`);
+		expect(posted.body?.text).toBe(`**Bob** in *General*, via [Test Chat](https://bot.test/feed.xml) ([original post](https://link.apron.chat/#server=wss://chat.test/ws&room=general&message=${message.message_id})):\n> Big *news*`);
 		expect(apron.rooms.get("news")!.members.has("pub")).toBe(false);
 
 		apron.edit(message.message_id!, { body: { text: "Bigger *news*", format: "markdown" } });

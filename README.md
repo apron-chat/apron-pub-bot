@@ -68,12 +68,16 @@ The feed's title, description, and image come from the server (its `title`, `des
 ### The feed
 
 `GET /feed.xml` serves RSS 2.0 with the newest `FEED_MAX_ITEMS` messages, with `ETag` and
-`Last-Modified` for conditional requests. `GET /` is a small page that links to it.
+`Last-Modified` for conditional requests. `GET /` is a small page that links to it. The bot
+keeps every published message, however many the feed shows; only unpublishing, or deleting the
+message, removes one.
 
 A full post's item has the message as HTML (Markdown rendered, raw HTML shown as text), with a
 title from its first line, and links to the message. A shared link's item has the link's
-preview (title, description, image) and links to it, with "Shared by Ada in General", and not
-the message's text. Each item carries elements of the namespace `https://apron.chat/ns/rss/1`,
+preview (title, description) and links to it, and not the message's text. Both end with a line
+such as "Posted by Ada in General, Dec 11, 2026, 21:45 UTC · Original post", where "Original post"
+links to the message on link.apron.chat, and carry the preview image as Media RSS
+(`media:content`, `media:thumbnail`), which feed readers show as a thumbnail. Each item carries elements of the namespace `https://apron.chat/ns/rss/1`,
 and `apron:text` only for a full post:
 
 ```xml

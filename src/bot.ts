@@ -688,7 +688,7 @@ export class PublicistBot {
 		const author = item.author_name ?? item.author_id;
 		const roomTitle = room?.title ?? item.room_id;
 		const permalink = this.config.itemLinks ? messageLink(this.config.server, item.room_id, item.message_id) : undefined;
-		const source = { author_id: item.author_id, author_name: author, room_title: roomTitle };
+		const source = { author_id: item.author_id, author_name: author, room_title: roomTitle, room_id: item.room_id, message_id: item.message_id, ...(this.config.itemLinks ? { server: this.config.server } : {}) };
 		const shared = isFullItem(item) ? undefined : sharedLink(item.text, JSON.parse(item.embeds) as Embed[]);
 		const entry: FeedEntry = isFullItem(item)
 			? { key: item.message_id, link: permalink, apron: { ...source, text: item.text, format: item.format } }
@@ -1098,11 +1098,14 @@ export function formatEntry(entry: FeedEntry, feedName: string, rawFeedLink?: st
 	entry = { ...entry, link: entry.link && markdownUrl(entry.link) };
 	const source = feedLink ? `[${escapeMarkdown(feedName)}](${feedLink})` : `**${escapeMarkdown(feedName)}**`;
 	const apron = entry.apron;
+	// The original post, for any client (link.apron.chat), where the feed names its server.
+	const original = apron?.server && apron.room_id && apron.message_id ? markdownUrl(messageLink(apron.server, apron.room_id, apron.message_id)) : undefined;
 	// A full Apron post: quoted, with its author and room.
 	if (apron?.text) {
 		const who = escapeMarkdown(apron.author_name ?? apron.author_id ?? entry.author ?? "Someone");
 		const where = apron.room_title ? ` in *${escapeMarkdown(apron.room_title)}*` : "";
-		const link = entry.link ? ` ([open](${entry.link}))` : "";
+		const target = original ?? entry.link;
+		const link = target ? ` ([original post](${target}))` : "";
 		const quoted = truncate(apron.text, 1500)
 			.split("\n")
 			.map((line) => `> ${apron.format === "markdown" ? line : escapeMarkdown(line)}`)
@@ -1111,10 +1114,13 @@ export function formatEntry(entry: FeedEntry, feedName: string, rawFeedLink?: st
 	}
 	const title = entry.title ? escapeMarkdown(entry.title) : "New entry";
 	const lines = [entry.link ? `**[${title}](${entry.link})**` : `**${title}**`];
-	if (entry.summary && entry.summary !== entry.title) lines.push(escapeMarkdown(truncate(entry.summary, 300)));
-	// A shared link of an Apron post (LINK_EMOJI) says who shared it, and where.
+	// A shared link of an Apron post (LINK_EMOJI): its feed's "Shared by" line is said below instead.
+	const summary = apron?.author_id ? entry.summary?.replace(/\s*Shared by .*$/, "") : entry.summary;
+	if (summary && summary !== entry.title) lines.push(escapeMarkdown(truncate(summary, 300)));
 	const where = apron?.room_title ? ` in *${escapeMarkdown(apron.room_title)}*` : "";
-	lines.push(`— ${source}${entry.author ? `, ${escapeMarkdown(entry.author)}${where}` : ""}`);
+	const originalLink = original ? ` · [original post](${original})` : "";
+	const by = entry.author ? `, ${apron ? "shared by " : ""}${escapeMarkdown(entry.author)}${where}` : "";
+	lines.push(`— ${source}${by}${originalLink}`);
 	return lines.join("\n");
 }
 

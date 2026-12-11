@@ -105,6 +105,13 @@ export function messageLink(server: string, roomId: string, messageId: string): 
 	return `https://link.apron.chat/#${pairs}`;
 }
 
+/** When a message was posted: its message_id is the log_id of its creation, Unix epoch milliseconds (§2.1). */
+function postedAt(messageId: string): string {
+	const date = new Date(Number(messageId));
+	if (Number.isNaN(date.getTime())) return "";
+	return `${date.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" })}, ${date.toISOString().slice(11, 16)} UTC`;
+}
+
 function rfc822(ms: number): string {
 	return new Date(ms).toUTCString();
 }
@@ -113,7 +120,7 @@ export function renderFeed(meta: FeedMeta, items: readonly Item[], rooms: (roomI
 	const updated = items.reduce((latest, item) => Math.max(latest, item.updated_at), 0);
 	const out: string[] = [
 		`<?xml version="1.0" encoding="UTF-8"?>`,
-		`<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:apron="${APRON_NS}">`,
+		`<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:media="http://search.yahoo.com/mrss/" xmlns:apron="${APRON_NS}">`,
 		`<channel>`,
 		`<title>${escapeXml(meta.title)}</title>`,
 		`<link>${escapeXml(meta.link)}</link>`,
@@ -134,22 +141,28 @@ export function renderFeed(meta: FeedMeta, items: readonly Item[], rooms: (roomI
 		let title: string;
 		let html: string;
 		let link: string | undefined = meta.itemLinks ? permalink : undefined;
-		const where = meta.itemLinks ? `<a href="${escapeHtml(permalink)}">${escapeHtml(room?.title ?? item.room_id)}</a>` : escapeHtml(room?.title ?? item.room_id);
+		// Who wrote or shared it, where, when, and the link to the original post: last, so a reposting bot can tell it from a preview.
+		const byline = (verb: string) =>
+			`<p>${verb} by ${escapeHtml(author)} in ${escapeHtml(room?.title ?? item.room_id)}, ${escapeHtml(postedAt(item.message_id))}${meta.itemLinks ? ` · <a href="${escapeHtml(permalink)}">Original post</a>` : ""}</p>`;
+		const sharedBy = byline("Shared");
+		let image: { url: string; alt?: string } | undefined;
 		if (full) {
 			title = titleFrom(item.text) || embeds[0]?.title || `Message from ${author}`;
-			html = bodyHtml(item.text, item.format) + embedsHtml(embeds);
+			html = bodyHtml(item.text, item.format) + embedsHtml(embeds) + byline("Posted");
+			const first = embeds.map((embed) => ({ url: safeUrl(embed.og?.image?.url), alt: embed.og?.image?.alt })).find((entry) => entry.url);
+			if (first?.url) image = { url: first.url, alt: first.alt };
 		} else if (shared) {
+			if (shared.image) image = { url: shared.image, alt: shared.alt };
 			// Only the link and its preview: the message's text stays in the chat.
 			link = shared.url;
 			title = shared.title || shared.url;
 			html = (shared.image ? `<p><img src="${escapeHtml(shared.image)}" alt="${escapeHtml(shared.alt ?? title)}"></p>` : "")
 				+ (shared.description ? `<p>${escapeHtml(shared.description)}</p>` : "")
-				+ `<p><a href="${escapeHtml(shared.url)}">${escapeHtml(shared.url)}</a></p>`
-				+ `<p>Shared by ${escapeHtml(author)} in ${where}</p>`;
+				+ sharedBy;
 		} else {
 			// The link is gone from the message: its author and room alone.
 			title = `${author} in ${room?.title ?? item.room_id}`;
-			html = `<p>Shared by ${escapeHtml(author)} in ${where}</p>`;
+			html = sharedBy;
 		}
 		out.push(`<item>`);
 		out.push(`<title>${escapeXml(title)}</title>`);
@@ -157,6 +170,8 @@ export function renderFeed(meta: FeedMeta, items: readonly Item[], rooms: (roomI
 		out.push(`<guid isPermaLink="false">${escapeXml(`${meta.guidPrefix}${item.message_id}`)}</guid>`);
 		out.push(`<pubDate>${rfc822(item.published_at)}</pubDate>`);
 		out.push(`<dc:creator>${escapeXml(item.author_name ?? item.author_id)}</dc:creator>`);
+		// Media RSS: the preview image, which readers show as the item's thumbnail.
+		if (image) out.push(`<media:content url="${escapeXml(image.url)}" medium="image">${image.alt ? `<media:description type="plain">${escapeXml(image.alt)}</media:description>` : ""}</media:content>`, `<media:thumbnail url="${escapeXml(image.url)}"/>`);
 		if (room?.title) out.push(`<category>${escapeXml(room.title)}</category>`);
 		out.push(`<description>${escapeXml(html)}</description>`);
 		// Without item links, the feed leaves the server's address out too.

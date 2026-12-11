@@ -138,6 +138,6 @@ describe("text", () => {
 
 	it("formats entries from another Publicist Bot as quotes", () => {
 		const text = formatEntry({ key: "k", link: "https://l.test/", apron: { author_name: "Ada", room_title: "Ideas", text: "Line *one*\nLine two", format: "markdown" } }, "Their feed", "https://them.test/");
-		expect(text).toBe("**Ada** in *Ideas*, via [Their feed](https://them.test/) ([open](https://l.test/)):\n> Line *one*\n> Line two");
+		expect(text).toBe("**Ada** in *Ideas*, via [Their feed](https://them.test/) ([original post](https://l.test/)):\n> Line *one*\n> Line two");
 	});
 });
