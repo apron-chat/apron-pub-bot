@@ -170,7 +170,9 @@ Mention the bot:
 
    `wrangler.production.toml` is the official instance (server.apron.chat, served at
    feed.server.apron.chat), deployed with `npm run deploy:production`, or by Cloudflare's Git
-   builds with the deploy command `npx wrangler deploy --config wrangler.production.toml`. Your own instance uses
+   builds with the deploy command `npx wrangler deploy --config wrangler.production.toml`. Its
+   `keep_vars = true` keeps variables set in the dashboard, such as `ANNOUNCE_ROOM`; a `[vars]`
+   value in the file still replaces the dashboard's on each deploy. Your own instance uses
    `wrangler.toml`.
 
 5. Open the Worker's URL once, unless you set `PUBLIC_URL`: the bot learns its address from that
