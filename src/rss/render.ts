@@ -84,7 +84,7 @@ export function renderFeed(meta: FeedMeta, items: readonly Item[], rooms: (roomI
 	const updated = items.reduce((latest, item) => Math.max(latest, item.updated_at), 0);
 	const out: string[] = [
 		`<?xml version="1.0" encoding="UTF-8"?>`,
-		`<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:content="http://purl.org/rss/1.0/modules/content/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:apron="${APRON_NS}">`,
+		`<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:apron="${APRON_NS}">`,
 		`<channel>`,
 		`<title>${escapeXml(meta.title)}</title>`,
 		`<link>${escapeXml(meta.link)}</link>`,

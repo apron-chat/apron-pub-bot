@@ -8,6 +8,11 @@ compatibility_date = "2026-11-01"
 [triggers]
 crons = ["*/5 * * * *"]
 
+# The Worker is served at https://apron-pub-bot.<your-subdomain>.workers.dev.
+# For a stable feed URL, serve it on a domain in your Cloudflare account instead,
+# and set PUBLIC_URL to match:
+# routes = [{ pattern = "pub.example.com", custom_domain = true }]
+
 [observability]
 enabled = true
 
