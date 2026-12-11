@@ -1,0 +1,128 @@
+import { describe, expect, it } from "vitest";
+import { formatEntry } from "../src/bot.ts";
+import { parseCommand } from "../src/commands.ts";
+import { parseFeed } from "../src/rss/parse.ts";
+import { nextPoll, pollFeed, type PollState } from "../src/rss/poll.ts";
+import { bodyHtml } from "../src/rss/render.ts";
+import { redactUrl } from "../src/text.ts";
+import { fakeFetch } from "./helpers.ts";
+
+describe("parseFeed", () => {
+	it("reads RSS 2.0 with guids, content, and ttl", async () => {
+		const feed = await parseFeed(`<?xml version="1.0"?>
+<rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/" xmlns:dc="http://purl.org/dc/elements/1.1/">
+<channel><title>Blog &amp; more</title><link>https://blog.test/</link><ttl>120</ttl>
+<item><title>Hello</title><link>/hello</link><guid isPermaLink="false">post-1</guid><dc:creator>Ada</dc:creator>
+<content:encoded><![CDATA[<p>Hi <script>x()</script><b>there</b></p>]]></content:encoded><pubDate>Tue, 10 Dec 2026 10:00:00 GMT</pubDate></item>
+<item><title>No guid</title><link>https://blog.test/2</link></item>
+</channel></rss>`);
+		expect(feed).toMatchObject({ kind: "rss", title: "Blog & more", ttlMinutes: 120 });
+		expect(feed.entries[0]).toMatchObject({ key: "id:post-1", title: "Hello", link: "https://blog.test/hello", summary: "Hi there", author: "Ada", publishedMs: Date.parse("2026-12-10T10:00:00Z") });
+		expect(feed.entries[1].key).toBe("link:https://blog.test/2");
+	});
+
+	it("reads Atom", async () => {
+		const feed = await parseFeed(`<feed xmlns="http://www.w3.org/2005/Atom"><title>Atom</title><link href="https://a.test/"/>
+<entry><id>urn:1</id><title type="html">One &lt;em&gt;1&lt;/em&gt;</title><link rel="alternate" href="https://a.test/1"/><link rel="edit" href="https://a.test/e"/><updated>2026-12-01T00:00:00Z</updated><summary>Short</summary><author><name>Bo</name></author></entry>
+</feed>`);
+		expect(feed.entries).toEqual([{ key: "id:urn:1", title: "One 1", link: "https://a.test/1", summary: "Short", author: "Bo", publishedMs: Date.parse("2026-12-01T00:00:00Z"), apron: undefined }]);
+	});
+
+	it("reads RSS 1.0 and JSON Feed", async () => {
+		const rdf = await parseFeed(`<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns="http://purl.org/rss/1.0/">
+<channel rdf:about="https://r.test/"><title>RDF</title><link>https://r.test/</link></channel>
+<item rdf:about="https://r.test/1"><title>R1</title><link>https://r.test/1</link></item></rdf:RDF>`);
+		expect(rdf.entries.map((entry) => [entry.key, entry.title])).toEqual([["id:https://r.test/1", "R1"]]);
+		const json = await parseFeed(JSON.stringify({ version: "https://jsonfeed.org/version/1.1", title: "J", items: [{ id: 7, url: "https://j.test/7", title: "Seven", content_html: "<p>Lucky</p>" }] }), "application/feed+json");
+		expect(json.entries).toMatchObject([{ key: "id:7", title: "Seven", link: "https://j.test/7", summary: "Lucky" }]);
+	});
+
+	it("drops links that are not http or https", async () => {
+		const feed = await parseFeed(`<rss version="2.0"><channel><title>T</title><item><title>Bad</title><link>javascript:alert(1)</link></item></channel></rss>`);
+		expect(feed.entries[0].link).toBeUndefined();
+	});
+
+	it("refuses what is not a feed", async () => {
+		await expect(parseFeed("<html><body>hi</body></html>")).rejects.toThrow("not an RSS");
+	});
+});
+
+describe("pollFeed", () => {
+	const state = (url: string, extra: Partial<PollState> = {}): PollState => ({ url, etag: null, last_modified: null, failures: 0, ...extra });
+	const options = (fetcher: typeof fetch) => ({ userAgent: "test", minMs: 3600_000, maxMs: 86_400_000, allowInsecure: false, now: 0, fetcher, random: () => 0.5 });
+	const rss = `<rss version="2.0"><channel><title>T</title><item><guid>1</guid></item></channel></rss>`;
+
+	it("sends validators exactly as stored, and honors max-age", async () => {
+		const fetcher = fakeFetch({ "https://f.test/a": () => new Response(null, { status: 304, headers: { "Cache-Control": "public, max-age=7200" } }) });
+		const outcome = await pollFeed(state("https://f.test/a", { etag: 'W/"x y"', last_modified: "Tue, 10 Dec 2026 10:00:00 GMT" }), options(fetcher));
+		expect(fetcher.requests[0].headers.get("if-none-match")).toBe('W/"x y"');
+		expect(fetcher.requests[0].headers.get("if-modified-since")).toBe("Tue, 10 Dec 2026 10:00:00 GMT");
+		expect(outcome).toMatchObject({ kind: "not_modified", nextPollAt: 7_200_000 });
+	});
+
+	it("keeps a permanent redirect, but not a temporary one", async () => {
+		const fetcher = fakeFetch({
+			"https://f.test/old": () => new Response(null, { status: 301, headers: { Location: "/tmp" } }),
+			"https://f.test/tmp": () => new Response(null, { status: 302, headers: { Location: "https://f.test/new" } }),
+			"https://f.test/new": () => new Response(rss),
+		});
+		const outcome = await pollFeed(state("https://f.test/old"), options(fetcher));
+		expect(outcome).toMatchObject({ kind: "updated", url: "https://f.test/tmp" });
+	});
+
+	it("moves credentials to a header and never across origins", async () => {
+		const fetcher = fakeFetch({
+			"https://f.test/p": (request) => (request.headers.get("authorization") === `Basic ${btoa("u:p w")}` ? new Response(null, { status: 301, headers: { Location: "https://evil.test/p" } }) : new Response("", { status: 401 })),
+		});
+		const outcome = await pollFeed(state("https://u:p%20w@f.test/p"), options(fetcher));
+		expect(fetcher.requests[0].url).toBe("https://f.test/p");
+		expect(outcome).toMatchObject({ kind: "failed", error: "redirect to another origin, with credentials" });
+		expect(fetcher.requests).toHaveLength(1);
+	});
+
+	it("stops on 410, waits for Retry-After, and backs off on errors", async () => {
+		expect(await pollFeed(state("https://f.test/g"), options(fakeFetch({ "https://f.test/g": () => new Response("", { status: 410 }) })))).toEqual({ kind: "gone", url: "https://f.test/g" });
+		const limited = await pollFeed(state("https://f.test/r"), options(fakeFetch({ "https://f.test/r": () => new Response("", { status: 429, headers: { "Retry-After": "10800" } }) })));
+		expect(limited).toMatchObject({ kind: "failed", error: "HTTP 429", nextPollAt: 10_800_000 });
+		const broken = await pollFeed(state("https://f.test/b", { failures: 2 }), options(fakeFetch({ "https://f.test/b": () => new Response("", { status: 500 }) })));
+		expect(broken).toMatchObject({ kind: "failed", nextPollAt: 8 * 3600_000 });
+	});
+
+	it("refuses http and oversized feeds", async () => {
+		expect(await pollFeed(state("http://f.test/x"), options(fakeFetch({})))).toMatchObject({ kind: "failed", error: "Feed URL must start with https://" });
+		const big = fakeFetch({ "https://f.test/big": () => new Response("x".repeat(3 * 1024 * 1024)) });
+		expect(await pollFeed(state("https://f.test/big"), options(big))).toMatchObject({ kind: "failed", error: "Feed is larger than 2 MiB" });
+	});
+
+	it("schedules between the minimum and maximum", () => {
+		expect(nextPoll({ now: 0, minMs: 60, maxMs: 600, askedMs: 6000, random: () => 0.5 })).toBe(600);
+		expect(nextPoll({ now: 0, minMs: 60, maxMs: 600, askedMs: 1, random: () => 0.5 })).toBe(60);
+	});
+});
+
+describe("commands", () => {
+	it("reads feed commands after the mention", () => {
+		expect(parseCommand("@pub feed add <https://x.test/f.xml> #news", "pub")).toEqual({ kind: "feed_add", url: "https://x.test/f.xml", roomId: "news" });
+		expect(parseCommand("hey @pub: FEED remove 2", "pub")).toEqual({ kind: "feed_remove", target: "2", roomId: undefined });
+		expect(parseCommand("@pub feeds", "pub")).toEqual({ kind: "feed_list", roomId: undefined });
+		expect(parseCommand("@pub feed url", "pub")).toEqual({ kind: "published" });
+		expect(parseCommand("@pub what?", "pub")).toEqual({ kind: "help" });
+		expect(parseCommand("@pub feed add https://x.test/@pub/f.xml", "pub")).toEqual({ kind: "feed_add", url: "https://x.test/@pub/f.xml", roomId: undefined });
+	});
+});
+
+describe("text", () => {
+	it("redacts credentials and query values", () => {
+		expect(redactUrl("https://me:pw@x.test/f.xml?key=abc&x=1")).toBe("https://…@x.test/f.xml?key=…&x=…");
+	});
+
+	it("renders markdown without raw HTML or unsafe links", () => {
+		expect(bodyHtml("<img src=x onerror=alert(1)> [a](javascript:alert(1)) **b**", "markdown")).toBe("<p>&lt;img src=x onerror=alert(1)&gt; a <strong>b</strong></p>\n");
+		expect(bodyHtml("a <b>\nc", "plain")).toBe("<p>a &lt;b&gt;<br>c</p>");
+	});
+
+	it("formats entries from another Publicist Bot as quotes", () => {
+		const text = formatEntry({ key: "k", link: "https://l.test/", apron: { author_name: "Ada", room_title: "Ideas", text: "Line *one*\nLine two", format: "markdown" } }, "Their feed", "https://them.test/");
+		expect(text).toBe("**Ada** in *Ideas*, via [Their feed](https://them.test/) ([open](https://l.test/)):\n> Line *one*\n> Line two");
+	});
+});

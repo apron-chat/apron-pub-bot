@@ -1,0 +1,49 @@
+# Publicist Bot: README.md explains each setting.
+name = "apron-pub-bot"
+main = "src/index.ts"
+compatibility_date = "2026-11-01"
+
+# Register, catch up on reactions, and poll followed feeds every 5 minutes.
+# A feed is fetched at most every POLL_MIN_MINUTES, however often this runs.
+[triggers]
+crons = ["*/5 * * * *"]
+
+[observability]
+enabled = true
+
+[durable_objects]
+bindings = [{ name = "BOT", class_name = "PublicistBot" }]
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["PublicistBot"]
+
+[vars]
+# Required: the Apron server's address, and this Worker's public origin.
+APRON_SERVER = "wss://chat.example/ws"
+PUBLIC_URL = "https://apron-pub-bot.example.workers.dev"
+# Required secret: wrangler secret put BOT_TOKEN
+
+BOT_NAME = "Publicist Bot"
+# A reaction that publishes; a custom emoji key such as ":publish:" works where the server has it (ext:emoji).
+PUBLISH_EMOJI = "📣"
+CONFIRM_EMOJI = "✅"
+# Comma-separated room_ids to publish from; empty: any room the bot is in.
+PUBLISH_ROOMS = ""
+PUBLISH_PRIVATE = "false"
+# Comma-separated roles; empty: anyone but bots.
+PUBLISH_ROLES = ""
+COMMAND_ROLES = ""
+
+FEED_TITLE = "Published from Apron"
+FEED_DESCRIPTION = "Messages picked for publishing in an Apron chat"
+FEED_MAX_ITEMS = "50"
+# "public", or "private" with the FEED_KEYS secret (name=key pairs).
+FEED_ACCESS = "public"
+ITEM_LINKS = "true"
+
+# Feeds to post, as JSON: [{"url": "https://example.com/feed.xml", "room_id": "general"}]
+FEEDS = ""
+POLL_MIN_MINUTES = "60"
+POLL_MAX_MINUTES = "1440"
+FEED_POSTS_PER_POLL = "5"

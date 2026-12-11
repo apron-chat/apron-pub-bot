@@ -1,0 +1,24 @@
+{
+  "method": "webhook", "params": {
+    "server": "wss://chat.example/ws",
+    "you": {"user_id": "bot_ada", "name": "Ada's bot", "roles": ["bot"]},
+    "attempt": 1, "since": "1724802950113",
+    "first_log_id": "1724803200042", "last_log_id": "1724803200042",
+    "token": "apron_webhook_…", "token_expires": "1724804101000",
+    "matches": [{"message_id": "1724803200042", "triggers": ["mentions", "replies", "joined", "records"]}],
+    "messages": [
+      {
+        "message_id": "1724803200042", "log_id": "1724803200042", "room_id": "general",
+        "from": {"user_id": "alice", "name": "Alice", "roles": ["admin"]},
+        "reply_to": {
+          "message_id": "1724803100377", "log_id": "1724803100377", "room_id": "general",
+          "from": {"user_id": "bot_ada", "name": "Ada's bot", "roles": ["bot"]},
+          "body": {"text": "Sunny today, 21°C."}
+        },
+        "body": {"text": "@bot_ada and tomorrow?", "mentions": ["bot_ada"]}
+      }
+    ],
+    "rooms": [{"room_id": "general", "log_id": "1724790000000", "title": "General"}],
+    "users": [{"user_id": "alice", "name": "Alice", "roles": ["admin"]}]
+  }
+}
