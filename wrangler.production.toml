@@ -30,6 +30,8 @@ PUBLIC_URL = "https://feed.server.apron.chat"
 # Empty: "Publicist Bot" until an admin renames the account in chat.
 BOT_NAME = ""
 PUBLISH_EMOJI = "📣"
+# A reaction that publishes only the message's first link, with its preview; "none": off.
+LINK_EMOJI = "🔗"
 CONFIRM_EMOJI = "✅"
 PUBLISH_ROOMS = ""
 PUBLISH_PRIVATE = "false"
@@ -43,8 +45,6 @@ FEED_TITLE = ""
 FEED_DESCRIPTION = ""
 FEED_MAX_ITEMS = "50"
 FEED_ACCESS = "public"
-# "link": items carry the message's link, author and room, not its text; "full": the text too.
-FEED_CONTENT = "link"
 ITEM_LINKS = "true"
 FEEDS = ""
 POLL_MIN_MINUTES = "60"

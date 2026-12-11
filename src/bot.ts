@@ -19,11 +19,11 @@
  *   posts their new entries in their rooms.
  */
 
-import { ApronError, hasEmoji, sameAddress, logIdAfter, nextLogId, type HistoryResult, type Message, type ReactionSet, type Records, type Room, type ServerFrame, type SocketFactory, type User, type WebhookParams } from "./apron.ts";
+import { ApronError, hasEmoji, type Embed, sameAddress, logIdAfter, nextLogId, type HistoryResult, type Message, type ReactionSet, type Records, type Room, type ServerFrame, type SocketFactory, type User, type WebhookParams } from "./apron.ts";
 import { helpText, parseCommand, type Command } from "./commands.ts";
 import { DEFAULT_BOT_NAME, isPublicOrigin, type Config } from "./config.ts";
 import { feedRequest, pollFeed, type PollOutcome } from "./rss/poll.ts";
-import { bodyHtml, messageLink, renderFeed, type FeedMeta } from "./rss/render.ts";
+import { bodyHtml, isFullItem, messageLink, renderFeed, sharedLink, type FeedMeta } from "./rss/render.ts";
 import type { FeedEntry } from "./rss/parse.ts";
 import { Session } from "./session.ts";
 import type { FeedRow, Item, Store } from "./store.ts";
@@ -242,7 +242,7 @@ export class PublicistBot {
 		// server may refuse all_public_rooms, and then each next choice is tried, down to no filter.
 		const filters: (Record<string, unknown> | undefined)[] = [undefined];
 		if (triggers.includes("reactions") && server.capabilities?.includes("ext:push_filters")) {
-			const emojis = [this.config.publishEmoji];
+			const emojis = [this.config.publishEmoji, ...(this.config.linkEmoji ? [this.config.linkEmoji] : [])];
 			filters.unshift({ reactions: { emojis, all_public_rooms: true } }, { reactions: { emojis } });
 		}
 		const wanted = JSON.stringify({ triggers, filters: filters[0] ?? null });
@@ -566,8 +566,7 @@ export class PublicistBot {
 				const updated = { ...item, ...this.itemContent(message), room_id: message.room_id ?? item.room_id, updated_at: this.now() };
 				this.store.saveItem(updated);
 				this.store.bumpFeedVersion(this.now());
-				// With FEED_CONTENT link, the announcement does not hold the text.
-				if (this.config.feedContent === "full" && (updated.text !== item.text || updated.format !== item.format)) await this.announce(updated, context);
+				await this.announce(updated, context);
 			}
 		}
 		// A new message that mentions the bot is a command.
@@ -600,17 +599,24 @@ export class PublicistBot {
 	private async applyReactions(set: ReactionSet, context: Context): Promise<void> {
 		for (const { from, emojis } of set.reactions) {
 			if (from.user_id === context.self.user_id) continue;
-			const has = hasEmoji(emojis, this.config.publishEmoji);
+			// PUBLISH_EMOJI asks for the full post, LINK_EMOJI for its first link; the full post wins.
+			const full = hasEmoji(emojis, this.config.publishEmoji);
+			const wants = full || (this.config.linkEmoji !== undefined && hasEmoji(emojis, this.config.linkEmoji));
 			const item = this.store.item(set.message_id);
-			if (has && !item) {
-				await this.publish(set, from, context);
-			} else if (has && item && !item.publishers.includes(from.user_id)) {
+			if (!item) {
+				if (wants) await this.publish(set, from, full, context);
+				continue;
+			}
+			const listed = item.publishers.includes(from.user_id);
+			if (wants) {
 				// Only people who may publish keep a message published; others' reactions are ignored.
-				if (await this.hasRole(this.config.publishRoles, from, set.room_id, context)) this.store.saveItem({ ...item, publishers: [...item.publishers, from.user_id] });
-			} else if (!has && item?.publishers.includes(from.user_id)) {
+				if (!listed && !(await this.hasRole(this.config.publishRoles, from, set.room_id, context))) continue;
+				const others = item.full_publishers.filter((id) => id !== from.user_id);
+				await this.updateItem(item, { ...item, publishers: listed ? item.publishers : [...item.publishers, from.user_id], full_publishers: full ? [...others, from.user_id] : others }, context);
+			} else if (listed) {
 				const publishers = item.publishers.filter((id) => id !== from.user_id);
 				if (publishers.length) {
-					this.store.saveItem({ ...item, publishers });
+					await this.updateItem(item, { ...item, publishers, full_publishers: item.full_publishers.filter((id) => id !== from.user_id) }, context);
 					continue;
 				}
 				this.store.deleteItem(set.message_id);
@@ -621,7 +627,15 @@ export class PublicistBot {
 		}
 	}
 
-	private async publish(set: ReactionSet, from: User, context: Context): Promise<void> {
+	/** Saves a published item's publishers; when that turns it from a link into the full post or back, the feed and announcement follow. */
+	private async updateItem(before: Item, after: Item, context: Context): Promise<void> {
+		this.store.saveItem(after);
+		if (isFullItem(before) === isFullItem(after)) return;
+		this.store.bumpFeedVersion(this.now());
+		await this.announce(after, context);
+	}
+
+	private async publish(set: ReactionSet, from: User, full: boolean, context: Context): Promise<void> {
 		const roomId = set.room_id;
 		const refusal = await this.publishRefusal(roomId, from, context);
 		if (refusal) {
@@ -637,13 +651,19 @@ export class PublicistBot {
 			this.log(`not publishing ${set.message_id}: the bot's own message`);
 			return;
 		}
+		const content = this.itemContent(message);
+		if (!full && !sharedLink(content.text, JSON.parse(content.embeds) as Embed[])) {
+			this.log(`not publishing ${set.message_id}: no link to share`);
+			return;
+		}
 		const now = this.now();
 		const item: Item = {
 			message_id: set.message_id,
 			room_id: message.room_id ?? roomId,
 			author_id: message.from.user_id,
-			...this.itemContent(message),
+			...content,
 			publishers: [from.user_id],
+			full_publishers: full ? [from.user_id] : [],
 			published_at: now,
 			updated_at: now,
 		};
@@ -657,7 +677,7 @@ export class PublicistBot {
 
 	/**
 	 * Posts a published message in ANNOUNCE_ROOM, as a followed feed's entry
-	 * would look, or edits that post when the message was edited. Not for a
+	 * would look, or edits that post when what it shows changed. Not for a
 	 * message in that room itself. A failure is logged: the feed has the item.
 	 */
 	private async announce(item: Item, context: Context): Promise<void> {
@@ -665,23 +685,25 @@ export class PublicistBot {
 		if (!roomId || item.room_id === roomId) return;
 		const room = await this.roomInfo(item.room_id, context);
 		const publicUrl = this.publicUrl();
-		const text = formatEntry(
-			{
-				key: item.message_id,
-				link: this.config.itemLinks ? messageLink(this.config.server, item.room_id, item.message_id) : undefined,
-				apron: { ...(this.config.feedContent === "full" ? { text: item.text, format: item.format } : {}), author_id: item.author_id, author_name: item.author_name ?? undefined, room_title: room?.title ?? item.room_id },
-			},
-			this.feedTitle(),
-			this.config.feedAccess === "public" && publicUrl ? `${publicUrl}/feed.xml` : undefined,
-		);
+		const author = item.author_name ?? item.author_id;
+		const roomTitle = room?.title ?? item.room_id;
+		const permalink = this.config.itemLinks ? messageLink(this.config.server, item.room_id, item.message_id) : undefined;
+		const source = { author_id: item.author_id, author_name: author, room_title: roomTitle };
+		const shared = isFullItem(item) ? undefined : sharedLink(item.text, JSON.parse(item.embeds) as Embed[]);
+		const entry: FeedEntry = isFullItem(item)
+			? { key: item.message_id, link: permalink, apron: { ...source, text: item.text, format: item.format } }
+			: { key: item.message_id, title: shared?.title ?? shared?.url ?? `${author} in ${roomTitle}`, link: shared?.url ?? permalink, summary: shared?.description, author, apron: source };
+		const text = formatEntry(entry, this.feedTitle(), this.config.feedAccess === "public" && publicUrl ? `${publicUrl}/feed.xml` : undefined);
 		const existing = this.store.announcement(item.message_id);
+		if (existing?.text === text) return;
 		await this.withOwnSession(context, async (session) => {
 			if (existing) {
 				await session.request("message", { message_id: existing.announcement_id, room_id: existing.room_id, body: { text, format: "markdown" } });
+				this.store.saveAnnouncement(item.message_id, existing.room_id, existing.announcement_id, text);
 				return;
 			}
 			const result = await session.request<{ message_id?: string }>("message", { room_id: roomId, body: { text, format: "markdown" } });
-			if (result.message_id) this.store.saveAnnouncement(item.message_id, roomId, result.message_id);
+			if (result.message_id) this.store.saveAnnouncement(item.message_id, roomId, result.message_id, text);
 		});
 	}
 
@@ -993,7 +1015,6 @@ export class PublicistBot {
 			server: this.config.server,
 			guidPrefix: `${base}/#`,
 			itemLinks: this.config.itemLinks,
-			content: this.config.feedContent,
 			ttlMinutes: 30,
 			generator: this.config.userAgent,
 		};
@@ -1077,12 +1098,11 @@ export function formatEntry(entry: FeedEntry, feedName: string, rawFeedLink?: st
 	entry = { ...entry, link: entry.link && markdownUrl(entry.link) };
 	const source = feedLink ? `[${escapeMarkdown(feedName)}](${feedLink})` : `**${escapeMarkdown(feedName)}**`;
 	const apron = entry.apron;
-	// An Apron message: its author and room, and its text where the feed carries it (FEED_CONTENT full).
-	if (apron?.text || apron?.author_name || apron?.author_id) {
+	// A full Apron post: quoted, with its author and room.
+	if (apron?.text) {
 		const who = escapeMarkdown(apron.author_name ?? apron.author_id ?? entry.author ?? "Someone");
 		const where = apron.room_title ? ` in *${escapeMarkdown(apron.room_title)}*` : "";
 		const link = entry.link ? ` ([open](${entry.link}))` : "";
-		if (!apron.text) return `**${who}**${where}, via ${source}${link}`;
 		const quoted = truncate(apron.text, 1500)
 			.split("\n")
 			.map((line) => `> ${apron.format === "markdown" ? line : escapeMarkdown(line)}`)
@@ -1092,7 +1112,9 @@ export function formatEntry(entry: FeedEntry, feedName: string, rawFeedLink?: st
 	const title = entry.title ? escapeMarkdown(entry.title) : "New entry";
 	const lines = [entry.link ? `**[${title}](${entry.link})**` : `**${title}**`];
 	if (entry.summary && entry.summary !== entry.title) lines.push(escapeMarkdown(truncate(entry.summary, 300)));
-	lines.push(`— ${source}${entry.author ? `, ${escapeMarkdown(entry.author)}` : ""}`);
+	// A shared link of an Apron post (LINK_EMOJI) says who shared it, and where.
+	const where = apron?.room_title ? ` in *${escapeMarkdown(apron.room_title)}*` : "";
+	lines.push(`— ${source}${entry.author ? `, ${escapeMarkdown(entry.author)}${where}` : ""}`);
 	return lines.join("\n");
 }
 

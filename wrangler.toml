@@ -33,8 +33,10 @@ PUBLIC_URL = ""
 # Empty: "Publicist Bot" for an account without a name, and a name given in chat stays.
 # Set, the bot sets it on every run.
 BOT_NAME = ""
-# A reaction that publishes; a custom emoji key such as ":publish:" works where the server has it (ext:emoji).
+# A reaction that publishes the full post; a custom emoji key such as ":publish:" works where the server has it (ext:emoji).
 PUBLISH_EMOJI = "📣"
+# A reaction that publishes only the message's first link, with its preview; "none": off.
+LINK_EMOJI = "🔗"
 CONFIRM_EMOJI = "✅"
 # Comma-separated room_ids to publish from; empty: any public room, and private rooms the bot is in.
 PUBLISH_ROOMS = ""
@@ -54,8 +56,6 @@ FEED_DESCRIPTION = ""
 FEED_MAX_ITEMS = "50"
 # "public", or "private" with the FEED_KEYS secret (name=key pairs).
 FEED_ACCESS = "public"
-# "link": items carry the message's link, author and room, not its text; "full": the text too.
-FEED_CONTENT = "link"
 ITEM_LINKS = "true"
 
 # Feeds to post, as JSON: [{"url": "https://example.com/feed.xml", "room_id": "general"}]

@@ -15,6 +15,8 @@ export interface Env {
 
 	BOT_NAME?: string;
 	PUBLISH_EMOJI?: string;
+	/** A reaction that publishes only the first link of a message, with its preview; "none": off. */
+	LINK_EMOJI?: string;
 	CONFIRM_EMOJI?: string;
 	PUBLISH_ROOMS?: string;
 	PUBLISH_PRIVATE?: string;
@@ -30,8 +32,6 @@ export interface Env {
 	/** Secret: `name=key` pairs for a private feed. */
 	FEED_KEYS?: string;
 	ITEM_LINKS?: string;
-	/** "link" (default): items carry the message's link, author and room; "full": its text too. */
-	FEED_CONTENT?: string;
 
 	FEEDS?: string;
 	POLL_MIN_MINUTES?: string;
@@ -43,7 +43,6 @@ export interface Env {
 }
 
 export type FeedAccess = "public" | "private";
-export type FeedContent = "link" | "full";
 
 export interface FeedKey {
 	name: string;
@@ -62,7 +61,10 @@ export interface Config {
 	publicUrl?: string;
 	/** Absent: DEFAULT_BOT_NAME, for an account without a name of its own (bot.ts). */
 	botName?: string;
+	/** A reaction that publishes the full post. */
 	publishEmoji: string;
+	/** A reaction that publishes only the post's first link, with its preview; absent: off. */
+	linkEmoji?: string;
 	confirmEmoji: string;
 	publishRooms: string[];
 	publishPrivate: boolean;
@@ -76,7 +78,6 @@ export interface Config {
 	feedAccess: FeedAccess;
 	feedKeys: FeedKey[];
 	itemLinks: boolean;
-	feedContent: FeedContent;
 	staticFeeds: StaticFeed[];
 	pollMinMs: number;
 	pollMaxMs: number;
@@ -157,17 +158,19 @@ export function loadConfig(env: Env): Config {
 	const access = (env.FEED_ACCESS ?? "public").trim().toLowerCase();
 	if (access !== "public" && access !== "private") throw new Error("FEED_ACCESS must be public or private");
 	const feedKeys = parseFeedKeys(env.FEED_KEYS);
-	const content = (env.FEED_CONTENT ?? "link").trim().toLowerCase() || "link";
-	if (content !== "link" && content !== "full") throw new Error("FEED_CONTENT must be link or full");
 	const itemLinks = flag(env.ITEM_LINKS, true);
-	if (content === "link" && !itemLinks) throw new Error("FEED_CONTENT link needs ITEM_LINKS: an item would have nothing to show");
+	const publishEmoji = env.PUBLISH_EMOJI?.trim() || "📣";
+	const linkSetting = env.LINK_EMOJI?.trim() || "🔗";
+	const linkEmoji = linkSetting.toLowerCase() === "none" ? undefined : linkSetting;
+	if (linkEmoji === publishEmoji) throw new Error("LINK_EMOJI must differ from PUBLISH_EMOJI");
 	if (access === "private" && !feedKeys.length) throw new Error("FEED_ACCESS is private, but FEED_KEYS lists no key");
 	return {
 		server,
 		token: env.BOT_TOKEN.trim(),
 		publicUrl,
 		botName: env.BOT_NAME?.trim() || undefined,
-		publishEmoji: env.PUBLISH_EMOJI?.trim() || "📣",
+		publishEmoji,
+		linkEmoji,
 		confirmEmoji: env.CONFIRM_EMOJI?.trim() || "✅",
 		publishRooms: list(env.PUBLISH_ROOMS),
 		publishPrivate: flag(env.PUBLISH_PRIVATE, false),
@@ -181,7 +184,6 @@ export function loadConfig(env: Env): Config {
 		feedAccess: access,
 		feedKeys,
 		itemLinks,
-		feedContent: content,
 		staticFeeds: parseStaticFeeds(env.FEEDS),
 		pollMinMs: integer(env.POLL_MIN_MINUTES, 60, 15, 24 * 60) * 60_000,
 		pollMaxMs: integer(env.POLL_MAX_MINUTES, 24 * 60, 60, 7 * 24 * 60) * 60_000,

@@ -22,6 +22,7 @@ const SCHEMA = [
 		format TEXT NOT NULL DEFAULT 'plain',
 		embeds TEXT NOT NULL DEFAULT '[]',
 		publishers TEXT NOT NULL,
+		full_publishers TEXT NOT NULL DEFAULT '[]',
 		published_at INTEGER NOT NULL,
 		updated_at INTEGER NOT NULL
 	)`,
@@ -47,7 +48,7 @@ const SCHEMA = [
 	`CREATE TABLE IF NOT EXISTS reconcile (message_id TEXT PRIMARY KEY, at INTEGER NOT NULL)`,
 	`CREATE TABLE IF NOT EXISTS room_cursors (room_id TEXT PRIMARY KEY, log_id TEXT NOT NULL)`,
 	`CREATE TABLE IF NOT EXISTS reaction_seen (message_id TEXT PRIMARY KEY, log_id TEXT NOT NULL, at INTEGER NOT NULL)`,
-	`CREATE TABLE IF NOT EXISTS announcements (message_id TEXT PRIMARY KEY, room_id TEXT NOT NULL, announcement_id TEXT NOT NULL)`,
+	`CREATE TABLE IF NOT EXISTS announcements (message_id TEXT PRIMARY KEY, room_id TEXT NOT NULL, announcement_id TEXT NOT NULL, text TEXT NOT NULL)`,
 ];
 
 export interface Item {
@@ -59,6 +60,8 @@ export interface Item {
 	format: string;
 	embeds: string;
 	publishers: string[];
+	/** Those of `publishers` who reacted with PUBLISH_EMOJI: with any, the item is the full post; else its first link (LINK_EMOJI). */
+	full_publishers: string[];
 	published_at: number;
 	updated_at: number;
 }
@@ -87,12 +90,19 @@ export interface RoomRow {
 }
 
 function itemFrom(row: Record<string, unknown>): Item {
-	return { ...(row as unknown as Item), publishers: JSON.parse(String(row.publishers)) as string[] };
+	return { ...(row as unknown as Item), publishers: JSON.parse(String(row.publishers)) as string[], full_publishers: JSON.parse(String(row.full_publishers ?? "[]")) as string[] };
 }
 
 export class Store {
 	constructor(private sql: Sql) {
 		for (const statement of SCHEMA) sql.exec(statement);
+		// Items from before LINK_EMOJI were full posts.
+		try {
+			sql.exec(`SELECT full_publishers FROM items LIMIT 0`);
+		} catch {
+			sql.exec(`ALTER TABLE items ADD COLUMN full_publishers TEXT NOT NULL DEFAULT '[]'`);
+			sql.exec(`UPDATE items SET full_publishers = publishers`);
+		}
 	}
 
 	get(key: string): string | undefined {
@@ -138,11 +148,11 @@ export class Store {
 
 	saveItem(item: Item): void {
 		this.sql.exec(
-			`INSERT INTO items (message_id, room_id, author_id, author_name, text, format, embeds, publishers, published_at, updated_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			`INSERT INTO items (message_id, room_id, author_id, author_name, text, format, embeds, publishers, full_publishers, published_at, updated_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			 ON CONFLICT (message_id) DO UPDATE SET room_id = excluded.room_id, author_name = excluded.author_name, text = excluded.text,
-			   format = excluded.format, embeds = excluded.embeds, publishers = excluded.publishers, updated_at = excluded.updated_at`,
-			item.message_id, item.room_id, item.author_id, item.author_name, item.text, item.format, item.embeds, JSON.stringify(item.publishers), item.published_at, item.updated_at,
+			   format = excluded.format, embeds = excluded.embeds, publishers = excluded.publishers, full_publishers = excluded.full_publishers, updated_at = excluded.updated_at`,
+			item.message_id, item.room_id, item.author_id, item.author_name, item.text, item.format, item.embeds, JSON.stringify(item.publishers), JSON.stringify(item.full_publishers), item.published_at, item.updated_at,
 		);
 	}
 
@@ -250,13 +260,13 @@ export class Store {
 
 	// The bot's post in ANNOUNCE_ROOM for each published message.
 
-	announcement(messageId: string): { room_id: string; announcement_id: string } | undefined {
-		const row = this.sql.exec(`SELECT room_id, announcement_id FROM announcements WHERE message_id = ?`, messageId).toArray()[0];
-		return row ? { room_id: String(row.room_id), announcement_id: String(row.announcement_id) } : undefined;
+	announcement(messageId: string): { room_id: string; announcement_id: string; text: string } | undefined {
+		const row = this.sql.exec(`SELECT room_id, announcement_id, text FROM announcements WHERE message_id = ?`, messageId).toArray()[0];
+		return row ? { room_id: String(row.room_id), announcement_id: String(row.announcement_id), text: String(row.text) } : undefined;
 	}
 
-	saveAnnouncement(messageId: string, roomId: string, announcementId: string): void {
-		this.sql.exec(`INSERT INTO announcements (message_id, room_id, announcement_id) VALUES (?, ?, ?) ON CONFLICT (message_id) DO UPDATE SET room_id = excluded.room_id, announcement_id = excluded.announcement_id`, messageId, roomId, announcementId);
+	saveAnnouncement(messageId: string, roomId: string, announcementId: string, text: string): void {
+		this.sql.exec(`INSERT INTO announcements (message_id, room_id, announcement_id, text) VALUES (?, ?, ?, ?) ON CONFLICT (message_id) DO UPDATE SET room_id = excluded.room_id, announcement_id = excluded.announcement_id, text = excluded.text`, messageId, roomId, announcementId, text);
 	}
 
 	deleteAnnouncement(messageId: string): void {

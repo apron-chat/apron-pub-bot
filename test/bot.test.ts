@@ -2,7 +2,8 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { formatEntry, PublicistBot } from "../src/bot.ts";
 import type { Env } from "../src/config.ts";
 import { parseFeed } from "../src/rss/parse.ts";
-import { FakeApron, fakeFetch, memoryStore, newSigner, testConfig } from "./helpers.ts";
+import { Store } from "../src/store.ts";
+import { FakeApron, fakeFetch, memorySql, memoryStore, newSigner, testConfig } from "./helpers.ts";
 
 const RSS = (items: { guid: string; title: string }[]) => `<?xml version="1.0"?>
 <rss version="2.0"><channel><title>Example Blog</title><link>https://blog.test/</link>
@@ -202,10 +203,10 @@ describe("the trigger reactions", () => {
 	it("is registered with a filter for the publish emoji in every public room, and without it where refused", async () => {
 		const { apron } = await setup({ PUBLISH_EMOJI: ":publish:" }, { ...offered, before: (apron) => apron.capabilities.push("ext:push_filters") });
 		expect(apron.pushRegistrations).toEqual([
-			{ kind: "webhook", url: "https://bot.test/apron", triggers: ["mentions", "reactions"], mode: "full", ext: { push_filters: { reactions: { emojis: [":publish:"], all_public_rooms: true } } } },
+			{ kind: "webhook", url: "https://bot.test/apron", triggers: ["mentions", "reactions"], mode: "full", ext: { push_filters: { reactions: { emojis: [":publish:", "🔗"], all_public_rooms: true } } } },
 		]);
 		const { apron: strict, logs } = await setup({}, { ...offered, before: (apron) => (apron.capabilities.push("ext:push_filters"), (apron.denyAllPublicRooms = true)) });
-		expect(strict.pushRegistrations.map((params) => params.ext)).toEqual([{ push_filters: { reactions: { emojis: ["📣"] } } }]);
+		expect(strict.pushRegistrations.map((params) => params.ext)).toEqual([{ push_filters: { reactions: { emojis: ["📣", "🔗"] } } }]);
 		expect(logs.join("\n")).toContain("all_public_rooms is not allowed");
 		const { apron: plain } = await setup({}, offered);
 		expect(plain.pushRegistrations.map((params) => [params.triggers, params.ext])).toEqual([[["mentions", "reactions"], undefined]]);
@@ -228,33 +229,64 @@ describe("the trigger reactions", () => {
 	});
 });
 
-describe("FEED_CONTENT link, the default", () => {
-	it("publishes the message's link, author and room, and not its text, in the feed and the announcement", async () => {
-		const { apron, bot } = await setup({ FEED_CONTENT: undefined, ANNOUNCE_ROOM: "news" }, { triggers: ["mentions"], before: (apron) => apron.addRoom({ room_id: "news" }, ["alice"]) });
-		const message = apron.post("bob", "general", { text: "Secret plans for the garden" });
-		apron.react("alice", message.message_id!, ["📣"]);
+describe("LINK_EMOJI", () => {
+	const announced = (apron: FakeApron) => [...apron.messages.values()].filter((post) => post.room_id === "news" && post.from.user_id === "pub" && !post.deleted);
+	const body = {
+		text: "Look at this https://garden.test/post, it is good",
+		embeds: [{ kind: "link", url: "https://garden.test/post", og: { title: "Garden post", description: "How to grow", image: { url: "https://garden.test/img.png", alt: "A garden" } } }],
+	};
+
+	it("publishes only the first link and its preview, and the full post once someone asks for it", async () => {
+		const { apron, bot } = await setup({ ANNOUNCE_ROOM: "news" }, { triggers: ["mentions"], before: (apron) => apron.addRoom({ room_id: "news" }, ["alice"]) });
+		const message = apron.post("bob", "general", body);
+		apron.react("alice", message.message_id!, ["🔗"]);
 		await bot.tick();
-		const xml = await (await feedXml(bot)).text();
-		const link = `https://link.apron.chat/#server=wss://chat.test/ws&amp;room=general&amp;message=${message.message_id}`;
-		expect(xml).toContain("<title>Bob in General</title>");
-		expect(xml).toContain(`<link>${link}</link>`);
-		expect(xml).toContain('<apron:author id="bob">Bob</apron:author>');
-		expect(xml).not.toContain("Secret plans");
+		let xml = await (await feedXml(bot)).text();
+		expect(xml).toContain("<title>Garden post</title>");
+		expect(xml).toContain("<link>https://garden.test/post</link>");
+		expect(xml).toContain("&lt;img src=&quot;https://garden.test/img.png&quot; alt=&quot;A garden&quot;&gt;");
+		expect(xml).toContain("Shared by Bob in");
+		expect(xml).not.toContain("Look at this");
 		expect(xml).not.toContain("apron:text");
-		const announced = [...apron.messages.values()].filter((post) => post.room_id === "news" && post.from.user_id === "pub");
-		expect(announced.map((post) => post.body?.text)).toEqual([`**Bob** in *General*, via [Test Chat](https://bot.test/feed.xml) ([open](https://link.apron.chat/#server=wss://chat.test/ws&room=general&message=${message.message_id}))`]);
-		// Another bot that follows this feed reposts the same line.
-		const entry = (await parseFeed(xml)).entries[0];
-		expect(formatEntry(entry, "Test Chat", "https://bot.test/feed.xml")).toBe(announced[0].body?.text);
-		// An edit changes nothing that the feed or the announcement shows.
-		apron.edit(message.message_id!, { body: { text: "Edited plans" } });
-		apron.sent.length = 0;
+		expect(apron.sentBy("reactions").map((frame) => frame.params.emojis)).toEqual([["✅"]]);
+		expect(announced(apron).map((post) => post.body?.text)).toEqual(["**[Garden post](https://garden.test/post)**\nHow to grow\n— [Test Chat](https://bot.test/feed.xml), Bob in *General*"]);
+		// Another bot that follows the feed reposts the link, not the post.
+		const repost = formatEntry((await parseFeed(xml)).entries[0], "Test Chat");
+		expect(repost).toContain("**[Garden post](https://garden.test/post)**");
+		expect(repost).not.toContain("Look at this");
+
+		// 📣 as well: the full post, in the feed and the announcement.
+		apron.react("alice", message.message_id!, ["🔗", "📣"]);
 		await bot.tick();
-		expect(apron.sentBy("message")).toEqual([]);
+		xml = await (await feedXml(bot)).text();
+		expect(xml).toContain("Look at this");
+		expect(announced(apron)).toHaveLength(1);
+		expect(announced(apron)[0].body?.text).toContain("> Look at this");
+		// Back to 🔗 alone: the link again.
+		apron.react("alice", message.message_id!, ["🔗"]);
+		await bot.tick();
+		expect(await (await feedXml(bot)).text()).not.toContain("Look at this");
+		expect(announced(apron)[0].body?.text).toContain("**[Garden post](https://garden.test/post)**");
 	});
 
-	it("needs ITEM_LINKS", () => {
-		expect(() => testConfig({ FEED_CONTENT: "link", ITEM_LINKS: "false" })).toThrow("needs ITEM_LINKS");
+	it("keeps items published before it as full posts", () => {
+		const sql = memorySql();
+		sql.exec(`CREATE TABLE items (message_id TEXT PRIMARY KEY, room_id TEXT NOT NULL, author_id TEXT NOT NULL, author_name TEXT, text TEXT NOT NULL, format TEXT NOT NULL DEFAULT 'plain', embeds TEXT NOT NULL DEFAULT '[]', publishers TEXT NOT NULL, published_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`);
+		sql.exec(`INSERT INTO items (message_id, room_id, author_id, text, publishers, published_at, updated_at) VALUES ('1', 'general', 'bob', 'Old', '["alice"]', 1, 1)`);
+		expect(new Store(sql).item("1")!.full_publishers).toEqual(["alice"]);
+	});
+
+	it("does not publish a message without a link, and can be turned off", async () => {
+		const { apron, bot } = await setup({}, { triggers: ["mentions"] });
+		const message = apron.post("bob", "general", { text: "No links here" });
+		apron.react("alice", message.message_id!, ["🔗"]);
+		await bot.tick();
+		expect(await (await feedXml(bot)).text()).not.toContain("<item>");
+		expect(apron.sentBy("reactions")).toEqual([]);
+		const { apron: off, bot: offBot } = await setup({ LINK_EMOJI: "none" }, { triggers: ["mentions"] });
+		off.react("alice", off.post("bob", "general", body).message_id!, ["🔗"]);
+		await offBot.tick();
+		expect(await (await feedXml(offBot)).text()).not.toContain("<item>");
 	});
 });
 

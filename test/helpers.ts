@@ -28,8 +28,6 @@ export function testConfig(overrides: Partial<Env> = {}): Config {
 		APRON_SERVER: "wss://chat.test/ws",
 		BOT_TOKEN: "bot-token",
 		PUBLIC_URL: "https://bot.test",
-		// Most tests read the text in the feed; the default, link, has its own tests.
-		FEED_CONTENT: "full",
 		...overrides,
 	});
 }

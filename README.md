@@ -4,8 +4,9 @@ An [Apron](https://github.com/shazow/apron) bot that runs as a Cloudflare Worker
 It does two jobs:
 
 - **Publish**: react to a message with 📣 (or a custom emoji such as `:publish:`), and the
-  bot adds the message to its RSS feed and confirms with ✅. Remove the reaction and the bot
-  takes the message down again.
+  bot adds the message to its RSS feed and confirms with ✅. React with 🔗 instead to share
+  only the message's first link, with its preview. Remove the reaction and the bot takes the
+  message down again.
 - **Follow**: mention the bot with `feed add <url>`, and it posts the feed's new entries in
   the room.
 
@@ -49,7 +50,11 @@ The feed's title, description, and image come from the server (its `title`, `des
 ### Publishing
 
 - Anyone in a room may publish by reacting, unless `PUBLISH_ROLES` limits it. The bot ignores the publish reactions of everyone else, and of bots.
-- A message stays published while at least one person's reactions hold the publish emoji.
+- `PUBLISH_EMOJI` (📣) publishes the full post. `LINK_EMOJI` (🔗) publishes only the first link
+  in the message, with the preview that the server fetched for it. A message without a link is
+  not published that way. While anyone's reactions hold 📣, the item is the full post; once
+  only 🔗 remains, it is the link again.
+- A message stays published while at least one person's reactions hold either emoji.
 - Edits to a published message update its feed item, and deleting the message removes it.
 - Private rooms and their threads never publish unless `PUBLISH_PRIVATE` is on.
 - Feed readers keep what they already fetched. Unpublishing removes the item from the feed,
@@ -65,11 +70,11 @@ The feed's title, description, and image come from the server (its `title`, `des
 `GET /feed.xml` serves RSS 2.0 with the newest `FEED_MAX_ITEMS` messages, with `ETag` and
 `Last-Modified` for conditional requests. `GET /` is a small page that links to it.
 
-By default (`FEED_CONTENT = "link"`), each item carries the message's link, its author and
-its room, and not its text: the title reads "Ada in General", and the link opens the message.
-With `FEED_CONTENT = "full"`, the item also has the message as HTML (Markdown rendered, raw HTML
-shown as text), with a title from its first line. Either way, the item carries elements of the
-namespace `https://apron.chat/ns/rss/1`, and `apron:text` only with `full`:
+A full post's item has the message as HTML (Markdown rendered, raw HTML shown as text), with a
+title from its first line, and links to the message. A shared link's item has the link's
+preview (title, description, image) and links to it, with "Shared by Ada in General", and not
+the message's text. Each item carries elements of the namespace `https://apron.chat/ns/rss/1`,
+and `apron:text` only for a full post:
 
 ```xml
 <apron:message server="wss://chat.example/ws" id="1724803200042"/>
@@ -79,11 +84,12 @@ namespace `https://apron.chat/ns/rss/1`, and `apron:text` only with `full`:
 ```
 
 Another Publicist Bot that follows the feed reposts such items with their author, room and
-link, and quotes the text where the feed has it. `ANNOUNCE_ROOM` posts the same.
+link: a full post as a quote, a shared link as its title and description. `ANNOUNCE_ROOM` posts
+the same.
 
 Item links open the message with any Apron client
-(`https://link.apron.chat/#server=…&room=…&message=…`). With `FEED_CONTENT = "full"` and
-`ITEM_LINKS` off, the feed leaves out the links and the server's address.
+(`https://link.apron.chat/#server=…&room=…&message=…`). With `ITEM_LINKS` off, the feed leaves
+out the links to messages and the server's address.
 
 ### Private feeds
 
@@ -177,7 +183,8 @@ For a custom emoji, add it to the server first (with `ext:emoji`, such as
 | `BOT_TOKEN` | (required, secret) | The bot account's bearer token |
 | `PUBLIC_URL` | learned from the first visit | This Worker's origin, such as `https://my-apron-pub-bot.you.workers.dev` |
 | `BOT_NAME` | `Publicist Bot` for an unnamed account | Set, the display name that the bot sets on each run; empty, a name given in chat stays |
-| `PUBLISH_EMOJI` | `📣` | The reaction that publishes; an emoji or a custom emoji key |
+| `PUBLISH_EMOJI` | `📣` | The reaction that publishes the full post; an emoji or a custom emoji key |
+| `LINK_EMOJI` | `🔗` | The reaction that publishes only the post's first link, with its preview; `none`: off |
 | `CONFIRM_EMOJI` | `✅` | The bot's reaction on published messages |
 | `ANNOUNCE_ROOM` | | A `room_id` where the bot posts each message that it publishes, edits that post when the message is edited, and deletes it when the message is unpublished |
 | `PUBLISH_ROOMS` | any | Comma-separated `room_id`s to publish from and read (threads follow their room) |
@@ -189,8 +196,7 @@ For a custom emoji, add it to the server first (with `ext:emoji`, such as
 | `FEED_MAX_ITEMS` | `50` | Items in the feed |
 | `FEED_ACCESS` | `public` | `public`, or `private` with `FEED_KEYS` |
 | `FEED_KEYS` | | Secret: `name=key` pairs; keys of at least 16 characters from `A-Za-z0-9_-` |
-| `FEED_CONTENT` | `link` | `link`: items carry the message's link, author and room; `full`: its text too |
-| `ITEM_LINKS` | `true` | Link items to the message, with the server's address (`link` needs it) |
+| `ITEM_LINKS` | `true` | Link items to the message, with the server's address |
 | `FEEDS` | | JSON list of feeds from configuration: `[{"url": "…", "room_id": "…"}]` |
 | `POLL_MIN_MINUTES` | `60` | Shortest time between fetches of one feed (at least 15) |
 | `POLL_MAX_MINUTES` | `1440` | Longest backoff |
