@@ -1,0 +1,44 @@
+# The official Publicist Bot for server.apron.chat, served at feed.server.apron.chat.
+# Deploy with `npm run deploy:production`. To run your own instance, copy
+# wrangler.toml instead and set its [vars]: nothing here applies to it.
+name = "apron-pub-bot-production"
+main = "src/index.ts"
+compatibility_date = "2026-11-01"
+workers_dev = false
+preview_urls = false
+routes = [{ pattern = "feed.server.apron.chat", custom_domain = true }]
+
+[triggers]
+crons = ["*/5 * * * *"]
+
+[observability]
+enabled = true
+
+[durable_objects]
+bindings = [{ name = "BOT", class_name = "PublicistBot" }]
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["PublicistBot"]
+
+# Secrets (wrangler secret put … --config wrangler.production.toml):
+# BOT_TOKEN, and FEED_KEYS if FEED_ACCESS becomes "private".
+[vars]
+APRON_SERVER = "wss://server.apron.chat/"
+PUBLIC_URL = "https://feed.server.apron.chat"
+BOT_NAME = "Publicist Bot"
+PUBLISH_EMOJI = "📣"
+CONFIRM_EMOJI = "✅"
+PUBLISH_ROOMS = ""
+PUBLISH_PRIVATE = "false"
+PUBLISH_ROLES = "admin"
+COMMAND_ROLES = ""
+FEED_TITLE = "Apron Chat"
+FEED_DESCRIPTION = "Messages picked for publishing on server.apron.chat"
+FEED_MAX_ITEMS = "50"
+FEED_ACCESS = "public"
+ITEM_LINKS = "true"
+FEEDS = ""
+POLL_MIN_MINUTES = "60"
+POLL_MAX_MINUTES = "1440"
+FEED_POSTS_PER_POLL = "5"

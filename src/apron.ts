@@ -96,6 +96,22 @@ export class ApronError extends Error {
 	}
 }
 
+/**
+ * Whether two server addresses are the same after normalization (§1): the
+ * scheme and host compared without case, and an empty path the same as "/".
+ */
+export function sameAddress(a: string, b: string): boolean {
+	const normalize = (address: string) => {
+		try {
+			const url = new URL(address);
+			return `${url.protocol}//${url.host}${url.pathname || "/"}${url.search}`;
+		} catch {
+			return address;
+		}
+	};
+	return normalize(a) === normalize(b);
+}
+
 /** Entries that differ only in U+FE0F are the same entry (§4.7). */
 export function sameEmoji(a: string, b: string): boolean {
 	return a.replace(/️/g, "") === b.replace(/️/g, "");

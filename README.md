@@ -131,6 +131,10 @@ Mention the bot:
    npx wrangler deploy
    ```
 
+   `wrangler.production.toml` is the official instance (server.apron.chat, served at
+   feed.server.apron.chat), deployed with `npm run deploy:production`. Your own instance uses
+   `wrangler.toml`.
+
 5. Wait for the first cron run (up to 5 minutes), or start one from the Cloudflare dashboard.
    The bot then registers its webhook, and the server verifies it.
 

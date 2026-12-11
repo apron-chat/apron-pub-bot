@@ -19,7 +19,7 @@
  *   posts their new entries in their rooms.
  */
 
-import { ApronError, hasEmoji, logIdAfter, nextLogId, type HistoryResult, type Message, type ReactionSet, type Records, type Room, type ServerFrame, type SocketFactory, type User, type WebhookParams } from "./apron.ts";
+import { ApronError, hasEmoji, sameAddress, logIdAfter, nextLogId, type HistoryResult, type Message, type ReactionSet, type Records, type Room, type ServerFrame, type SocketFactory, type User, type WebhookParams } from "./apron.ts";
 import { helpText, parseCommand, type Command } from "./commands.ts";
 import type { Config } from "./config.ts";
 import { feedRequest, pollFeed, type PollOutcome } from "./rss/poll.ts";
@@ -244,7 +244,7 @@ export class PublicistBot {
 			return new Response("Body is not JSON", { status: 400 });
 		}
 		const params = frame.params;
-		if (frame.method !== "webhook" || !params || params.server !== this.config.server) return new Response("Call is not for this bot", { status: 401 });
+		if (frame.method !== "webhook" || !params || !sameAddress(params.server, this.config.server)) return new Response("Call is not for this bot", { status: 401 });
 
 		const challenge = request.headers.get("webhook-challenge");
 		if (challenge !== null) {
