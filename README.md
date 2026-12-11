@@ -109,7 +109,7 @@ Mention the bot:
 
 | Command | What it does |
 |---|---|
-| `feed add <url> [#room]` | Post the feed's new entries in this room, or in `#room` |
+| `feed add <url> [#room]` | Post the feed's new entries in this room, or in `#room` (for its members) |
 | `feed remove <url or number> [#room]` | Stop posting a feed |
 | `feed list [#room]` | List the feeds posted in a room |
 | `feed url` | Say where the bot's own feed is |
@@ -193,8 +193,5 @@ Then put the token in `.dev.vars` (see `.dev.vars.example`) with
 
 - On servers without the trigger `records` for bots, publishing waits for the next cron run,
   and the bot sees reactions only in rooms that it joined.
-- When a reaction comes without the message, the bot reads the message's first snapshot
-  from `history`. An edit made before the message was published then does not show until
-  the message is edited again.
 - Unpublishing cannot reach feed readers that already fetched the item.
 - One Worker serves one Apron server and one feed.

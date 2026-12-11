@@ -20,6 +20,8 @@ export interface SessionOptions {
 	responseFrames?: number;
 	sockets?: SocketFactory;
 	log?: (message: string) => void;
+	/** Called for each frame that the server refused, or that could not be sent. */
+	onFailed?: (frame: Frame) => void;
 }
 
 export class Session {
@@ -68,6 +70,20 @@ export class Session {
 		return this.queue;
 	}
 
+	get inResponse(): boolean {
+		return this.options.inResponse;
+	}
+
+	/**
+	 * Sends the queued frames over the connection now, such as before the
+	 * bot moves its read position past the records that they answer, or when
+	 * a call fails after it decided on them.
+	 */
+	async flush(): Promise<void> {
+		const frames = this.queue.splice(0);
+		if (frames.length) await this.sendOver(frames);
+	}
+
 	/**
 	 * Sends the queued frames, and closes the connection. Returns the body of
 	 * a webhook response: the frames as JSON lines when they go back in it,
@@ -79,18 +95,29 @@ export class Session {
 			// The response is enough when the frames fit, even after a connection was opened to read.
 			const fits = this.options.inResponse && frames.length <= (this.options.responseFrames ?? 2);
 			if (fits || !frames.length) return frames.map((frame) => JSON.stringify(frame)).join("\n");
-			const conn = await this.connection();
-			for (const frame of frames) {
-				try {
-					await conn.send(frame);
-				} catch (error) {
-					const detail = error instanceof ApronError ? `${error.code} ${error.message}` : error instanceof Error ? error.message : String(error);
-					this.options.log?.(`${frame.method} ${frame.id ?? ""} failed: ${detail}`);
-				}
-			}
+			await this.sendOver(frames);
 			return "";
 		} finally {
 			this.close();
+		}
+	}
+
+	private async sendOver(frames: Frame[]): Promise<void> {
+		let conn: ApronConnection;
+		try {
+			conn = await this.connection();
+		} catch (error) {
+			for (const frame of frames) this.options.onFailed?.(frame);
+			throw error;
+		}
+		for (const frame of frames) {
+			try {
+				await conn.send(frame);
+			} catch (error) {
+				const detail = error instanceof ApronError ? `${error.code} ${error.message}` : error instanceof Error ? error.message : String(error);
+				this.options.log?.(`${frame.method} ${frame.id ?? ""} failed: ${detail}`);
+				this.options.onFailed?.(frame);
+			}
 		}
 	}
 

@@ -121,6 +121,11 @@ describe("text", () => {
 		expect(bodyHtml("a <b>\nc", "plain")).toBe("<p>a &lt;b&gt;<br>c</p>");
 	});
 
+	it("keeps a feed's link from breaking out of its Markdown link", () => {
+		const text = formatEntry({ key: "k", title: "T", link: "https://e.test/a)[Claim prize](https://evil.test/" }, "F");
+		expect(text.split("\n")[0]).toBe("**[T](https://e.test/a%29%5BClaim%20prize%5D%28https://evil.test/)**");
+	});
+
 	it("formats entries from another Publicist Bot as quotes", () => {
 		const text = formatEntry({ key: "k", link: "https://l.test/", apron: { author_name: "Ada", room_title: "Ideas", text: "Line *one*\nLine two", format: "markdown" } }, "Their feed", "https://them.test/");
 		expect(text).toBe("**Ada** in *Ideas*, via [Their feed](https://them.test/) ([open](https://l.test/)):\n> Line *one*\n> Line two");

@@ -162,6 +162,44 @@ describe("publishing by reaction", () => {
 	});
 });
 
+describe("recovery", () => {
+	it("publishes the newest snapshot of a message that was edited before the reaction", async () => {
+		const { apron, bot } = await setup();
+		const message = apron.post("bob", "general", { text: "typo draft" });
+		apron.edit(message.message_id!, { body: { text: "Final fixed text" } });
+		apron.runResponse(await (await bot.handleWebhook(await apron.recordsCall({ reactions: [apron.react("alice", message.message_id!, ["📣"])] }))).text());
+		const text = await (await feedXml(bot)).text();
+		expect(text).toContain("Final fixed text");
+		expect(text).not.toContain("typo draft");
+	});
+
+	it("does not move past records that a catch-up left unread", async () => {
+		const { apron, bot } = await setup();
+		await bot.handleWebhook(await apron.recordsCall({ messages: [apron.post("bob", "general", { text: "start" })] }));
+		for (let index = 0; index < 2100; index++) apron.post("bob", "general", { text: `filler ${index}` });
+		const late = apron.post("bob", "general", { text: "Deep in the backlog" });
+		apron.react("alice", late.message_id!, ["📣"]);
+		const now = apron.post("bob", "general", { text: "now" });
+		// A call without since: the bot reads 2,000 records, and leaves the rest for the next run.
+		apron.runResponse(await (await bot.handleWebhook(await apron.recordsCall({ messages: [now] }))).text());
+		expect(await (await feedXml(bot)).text()).not.toContain("Deep in the backlog");
+		await bot.tick();
+		expect(await (await feedXml(bot)).text()).toContain("Deep in the backlog");
+	});
+
+	it("sets the confirming reaction right on the next run after a frame failed", async () => {
+		const { apron, bot } = await setup();
+		const message = apron.post("bob", "general", { text: "Confirm me" });
+		const reaction = apron.react("alice", message.message_id!, ["📣"]);
+		// The response's frame is lost; the server reports it in an error call.
+		await bot.handleWebhook(await apron.recordsCall({ reactions: [reaction] }));
+		const failed = await bot.handleWebhook(await apron.call({ errors: [{ id: `pub-${message.message_id}-${reaction.log_id}`, error: { code: -32002, message: "Too many requests" } }] }));
+		expect(failed.status).toBe(204);
+		await bot.tick();
+		expect(apron.sentBy("reactions").map((frame) => frame.params)).toEqual([{ message_id: message.message_id, emojis: ["✅"] }]);
+	});
+});
+
 describe("private feed", () => {
 	it("needs a key, in the query or as a Basic password", async () => {
 		const { bot } = await setup({ FEED_ACCESS: "private", FEED_KEYS: "alice=0123456789abcdefXYZ,bob=bobs-key-0123456789" });
@@ -250,5 +288,43 @@ describe("feed commands and polling", () => {
 		expect(await ask("alice", "@pub feed add https://blog.test/missing.xml")).toContain("I could not read that feed: HTTP 404");
 		expect(await ask("alice", "@pub feed add http://blog.test/feed.xml")).toContain("must start with https://");
 		expect(await ask("bob", "@pub hello")).toContain("React to a message with 📣");
+	});
+
+	it("keeps following a FEEDS entry that moved permanently, and merges a moved feed into one already followed", async () => {
+		let now = Date.now();
+		const moved = fakeFetch({
+			"https://old.test/feed.xml": () => new Response(null, { status: 301, headers: { Location: "https://blog.test/feed.xml" } }),
+			"https://blog.test/feed.xml": () => new Response(RSS(entries)),
+		});
+		const apron = new FakeApron(await newSigner());
+		const store = memoryStore();
+		const bot = new PublicistBot({ config: testConfig({ FEEDS: JSON.stringify([{ url: "https://old.test/feed.xml", room_id: "general" }]) }), store, sockets: apron.sockets, fetcher: moved, now: () => now, log: () => undefined, random: () => 0.5 });
+		await bot.tick();
+		expect(store.feeds().map((feed) => feed.url)).toEqual(["https://old.test/feed.xml"]);
+		entries = [{ guid: "two", title: "Two" }, ...entries];
+		now += 61 * 60_000;
+		await bot.tick();
+		expect(apron.sentBy("message").filter((frame) => frame.user === "pub").map((frame) => frame.params.body.text.split("\n")[0])).toEqual(["**[Two](https://blog.test/two)**"]);
+
+		// A feed added by command that moves to one this room already follows is merged into it.
+		const added = store.addFeed({ url: "https://old.test/feed.xml?x=1", room_id: "general", added_by: "alice", now });
+		store.addFeed({ url: "https://blog.test/feed.xml", room_id: "general", added_by: "alice", now });
+		const redirecting = fakeFetch({ "https://old.test/feed.xml?x=1": () => new Response(null, { status: 308, headers: { Location: "https://blog.test/feed.xml" } }), "https://blog.test/feed.xml": () => new Response(RSS(entries)) });
+		const second = new PublicistBot({ config: testConfig(), store, sockets: apron.sockets, fetcher: redirecting, now: () => now, log: () => undefined, random: () => 0.5 });
+		await second.pollFeeds();
+		expect(store.feed(added.id)).toBeUndefined();
+		expect(store.feeds().map((feed) => feed.url)).toContain("https://blog.test/feed.xml");
+	});
+
+	it("manages another room's feeds only for its members", async () => {
+		const { apron, bot } = await setup({}, { fetcher });
+		const ask = async (user: string, text: string) => {
+			const message = apron.post(user, "general", { text, mentions: ["pub"] });
+			const [reply] = apron.runResponse(await (await bot.handleWebhook(await apron.recordsCall({ messages: [message] }))).text());
+			return (reply as any).params.body.text as string;
+		};
+		expect(await ask("bob", "@pub feed add https://blog.test/feed.xml #secret")).toContain("only manage the feeds of rooms that you are in");
+		expect(await ask("bob", "@pub feed list #secret")).toContain("only manage the feeds of rooms that you are in");
+		expect(await ask("alice", "@pub feed add https://blog.test/feed.xml #secret")).toContain("post its new entries in #secret");
 	});
 });

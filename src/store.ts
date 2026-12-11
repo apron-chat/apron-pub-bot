@@ -44,6 +44,7 @@ const SCHEMA = [
 	)`,
 	`CREATE TABLE IF NOT EXISTS feed_seen (feed_id INTEGER NOT NULL, key TEXT NOT NULL, seen_at INTEGER NOT NULL, PRIMARY KEY (feed_id, key))`,
 	`CREATE TABLE IF NOT EXISTS handled (message_id TEXT PRIMARY KEY, at INTEGER NOT NULL)`,
+	`CREATE TABLE IF NOT EXISTS reconcile (message_id TEXT PRIMARY KEY, at INTEGER NOT NULL)`,
 ];
 
 export interface Item {
@@ -217,5 +218,17 @@ export class Store {
 	markHandled(messageId: string, now: number): void {
 		this.sql.exec(`INSERT INTO handled (message_id, at) VALUES (?, ?) ON CONFLICT DO NOTHING`, messageId, now);
 		this.sql.exec(`DELETE FROM handled WHERE at < ?`, now - 7 * 24 * 3600_000);
+	}
+
+	// Messages whose confirming reaction may not match their state, because a frame failed.
+
+	markReconcile(messageId: string, now: number): void {
+		this.sql.exec(`INSERT INTO reconcile (message_id, at) VALUES (?, ?) ON CONFLICT DO NOTHING`, messageId, now);
+	}
+
+	takeReconcile(limit: number): string[] {
+		const ids = this.sql.exec(`SELECT message_id FROM reconcile ORDER BY at LIMIT ?`, limit).toArray().map((row) => String(row.message_id));
+		for (const id of ids) this.sql.exec(`DELETE FROM reconcile WHERE message_id = ?`, id);
+		return ids;
 	}
 }

@@ -95,7 +95,13 @@ export class PublicistBot {
 	}
 
 	private session(inResponse: boolean, callToken?: string, responseFrames?: number): Session {
-		return new Session({ server: this.config.server, token: this.config.token, callToken, inResponse, responseFrames, sockets: this.deps.sockets, log: this.log });
+		return new Session({ server: this.config.server, token: this.config.token, callToken, inResponse, responseFrames, sockets: this.deps.sockets, log: this.log, onFailed: (frame) => this.onFrameFailed(frame.method, frame.id) });
+	}
+
+	/** A confirming reaction that failed: set it right on the next run. */
+	private onFrameFailed(method: string, id: string | undefined): void {
+		const match = method === "reactions" && id ? /^(?:pub|unpub|fix)-(\d+)-/.exec(id) : null;
+		if (match) this.store.markReconcile(match[1], this.now());
 	}
 
 	private get recordsMode(): boolean {
@@ -116,13 +122,24 @@ export class PublicistBot {
 				this.saveKeys(server);
 				if (you.name !== this.config.botName) await conn.request("me", { name: this.config.botName });
 				await this.register(session, server);
-				if (!this.recordsMode) await this.catchUp(session, you);
+				// With `records`, calls keep the read position current and this reads nothing; it catches up
+				// what a call left behind. Without it, this is how the bot sees reactions.
+				await this.catchUp(session, you);
+				this.reconcile(session);
 				await session.finish();
 			} finally {
 				session.close();
 			}
 		});
 		await this.pollFeeds();
+	}
+
+	/** Sends the confirming reaction again for messages where it may have failed, from the published state. */
+	private reconcile(session: Session): void {
+		for (const messageId of this.store.takeReconcile(20)) {
+			const emojis = this.store.item(messageId) ? [this.config.confirmEmoji] : [];
+			session.send({ method: "reactions", id: `fix-${messageId}-${this.now()}`, params: { message_id: messageId, emojis } });
+		}
 	}
 
 	private saveKeys(server: ServerFrame): void {
@@ -167,14 +184,15 @@ export class PublicistBot {
 	/**
 	 * Reads `history` of every joined room after where the bot last read
 	 * (protocol §4.3.5), and applies it. Without a position, it starts at the
-	 * newest record, so a new bot does not act on old reactions.
+	 * newest record, so a new bot does not act on old reactions. Returns
+	 * whether it read to the end; one run reads at most HISTORY_PAGES pages.
 	 */
-	private async catchUp(session: Session, self: User): Promise<void> {
+	private async catchUp(session: Session, self: User): Promise<boolean> {
 		const checkpoint = this.store.get("checkpoint");
 		if (checkpoint === undefined) {
 			const latest = await session.request<HistoryResult>("history", { limit: 1 });
 			this.store.set("checkpoint", latest.latest_log_id ?? "0");
-			return;
+			return true;
 		}
 		let after = nextLogId(checkpoint);
 		for (let page = 0; page < HISTORY_PAGES; page++) {
@@ -184,7 +202,7 @@ export class PublicistBot {
 			} catch (error) {
 				if (error instanceof ApronError && error.code === -32601) {
 					this.log("server does not read history across rooms; reactions reach the bot only through the webhook");
-					return;
+					return true;
 				}
 				throw error;
 			}
@@ -192,13 +210,16 @@ export class PublicistBot {
 			if (result.history_log_id && logIdAfter(result.history_log_id, after)) after = result.history_log_id;
 			if (!result.last_log_id) {
 				this.store.set("checkpoint", logIdAfter(result.latest_log_id, checkpoint) ? result.latest_log_id : checkpoint);
-				return;
+				return true;
 			}
 			await this.apply(result, { session, self, users: new Map(), messages: new Map(), rooms: new Map() });
+			// Send what the page decided before moving past it, so a later failure does not lose it.
+			if (!session.inResponse) await session.flush();
 			this.store.set("checkpoint", result.last_log_id);
-			if (!result.more) return;
+			if (!result.more) return true;
 			after = nextLogId(result.last_log_id);
 		}
+		return false;
 	}
 
 	// Webhook calls
@@ -254,7 +275,11 @@ export class PublicistBot {
 			return new Response(null, { status: 200, headers: { "webhook-challenge-response": answer } });
 		}
 		if (params.errors) {
-			for (const error of params.errors) this.log(`frame ${error.id ?? "(not a frame)"} failed: ${error.error.code} ${error.error.message}`);
+			for (const error of params.errors) {
+				this.log(`frame ${error.id ?? "(not a frame)"} failed: ${error.error.code} ${error.error.message}`);
+				// The error call does not say the method; only reaction frames have these ids.
+				this.onFrameFailed("reactions", error.id);
+			}
 			return new Response(null, { status: 204 });
 		}
 		if (params.skipped) this.log(`server skipped ${params.skipped} calls for a limit`);
@@ -275,13 +300,21 @@ export class PublicistBot {
 		try {
 			const context: Context = { session, self: params.you, users: new Map((params.users ?? []).map((user) => [user.user_id, user])), messages: new Map(), rooms: new Map() };
 			for (const room of [...(params.rooms ?? []), ...(params.joined ?? [])]) context.rooms.set(room.room_id, room);
-			if (this.recordsMode) {
-				// A call that does not follow on from where the bot last read means that calls were missed (§4.9.4).
-				const checkpoint = this.store.get("checkpoint");
-				if (checkpoint !== undefined && (params.since === undefined || logIdAfter(params.since, checkpoint))) await this.catchUp(session, params.you);
+			let caughtUp = true;
+			try {
+				if (this.recordsMode) {
+					// A call that does not follow on from where the bot last read means that calls were missed (§4.9.4).
+					const checkpoint = this.store.get("checkpoint");
+					if (checkpoint !== undefined && (params.since === undefined || logIdAfter(params.since, checkpoint))) caughtUp = await this.catchUp(session, params.you);
+				}
+				await this.apply(params, context);
+			} catch (error) {
+				// The state already says what was decided: send it before the call fails, as a retry will not decide it again.
+				await session.flush().catch(() => undefined);
+				throw error;
 			}
-			await this.apply(params, context);
-			if (this.recordsMode && params.last_log_id && logIdAfter(params.last_log_id, this.store.get("checkpoint"))) this.store.set("checkpoint", params.last_log_id);
+			// Move past the call only when nothing before it is left to read; the next run reads the rest.
+			if (this.recordsMode && caughtUp && params.last_log_id && logIdAfter(params.last_log_id, this.store.get("checkpoint"))) this.store.set("checkpoint", params.last_log_id);
 			return await session.finish();
 		} finally {
 			session.close();
@@ -375,7 +408,7 @@ export class PublicistBot {
 			this.log(`not publishing ${set.message_id} for ${from.user_id}: ${refusal}`);
 			return;
 		}
-		const message = context.messages.get(set.message_id) ?? (await this.readMessage(roomId, set.message_id, context));
+		const message = context.messages.get(set.message_id) ?? (await this.readMessage(roomId, set.message_id, set.log_id, context));
 		if (!message || message.deleted || !message.body) {
 			this.log(`not publishing ${set.message_id}: message not found`);
 			return;
@@ -445,10 +478,35 @@ export class PublicistBot {
 		return !roles.length || roles.some((role) => userRoles.includes(role));
 	}
 
-	/** A message's newest snapshot, from `history` (§4.3.1). */
-	private async readMessage(roomId: string, messageId: string, context: Context): Promise<Message | undefined> {
-		const result = await context.session.request<HistoryResult>("history", { room_id: roomId, after: messageId, before: messageId, limit: 1 });
-		return result.messages?.find((message) => message.message_id === messageId);
+	/**
+	 * A message's newest snapshot up to `before`: the room's log from the
+	 * message's creation (§4.3.1), which a server may compact to the last
+	 * snapshot of each message (§4.3.4). Reads a few pages at most.
+	 */
+	private async readMessage(roomId: string, messageId: string, before: string, context: Context): Promise<Message | undefined> {
+		let found: Message | undefined;
+		let after = messageId;
+		for (let page = 0; page < 5; page++) {
+			const result = await context.session.request<HistoryResult>("history", { room_id: roomId, after, before, limit: HISTORY_LIMIT });
+			for (const message of result.messages ?? []) {
+				if (message.message_id === messageId && (!found || !logIdAfter(found.log_id, message.log_id))) found = message;
+			}
+			if (!result.more || !result.last_log_id) break;
+			after = nextLogId(result.last_log_id);
+		}
+		return found;
+	}
+
+	/** Whether a user can see a room: a member of it, as the server lists it to the bot. */
+	private async isMember(roomId: string, userId: string, context: Context): Promise<boolean> {
+		try {
+			const result = await context.session.request<{ joined?: Room[]; not_joined?: Room[]; users?: User[] }>("room_list", { room_id: roomId, members: true, user_id: userId });
+			const room = [...(result.joined ?? []), ...(result.not_joined ?? [])].find((entry) => entry.room_id === roomId) as (Room & { members?: User[] }) | undefined;
+			return Boolean(room && ((room.members ?? []).some((member) => member.user_id === userId) || (result.users ?? []).some((user) => user.user_id === userId)));
+		} catch (error) {
+			this.log(`room_list ${roomId} failed: ${error instanceof Error ? error.message : String(error)}`);
+			return false;
+		}
 	}
 
 	// Commands
@@ -477,6 +535,8 @@ export class PublicistBot {
 			return `My feed: ${this.config.publicUrl}/feed.xml`;
 		}
 		const target = command.roomId ?? roomId;
+		// Another room only for people in it, so nobody posts into or lists a room that they cannot see.
+		if (target !== roomId && !(await this.isMember(target, from.user_id, context))) return `You can only manage the feeds of rooms that you are in, and #${target} is not one of them.`;
 		if (command.kind === "feed_list") {
 			const feeds = this.store.feeds(target);
 			if (!feeds.length) return `I post no feeds in #${target}.`;
@@ -502,12 +562,18 @@ export class PublicistBot {
 		if (existing) return `I already post ${this.describeFeed(existing)} in #${target}.`;
 		if (this.store.feeds().length >= MAX_FEEDS) return `I already follow ${MAX_FEEDS} feeds, my limit.`;
 		const feed = this.store.addFeed({ url: command.url, room_id: target, added_by: from.user_id, now: this.now() });
-		const outcome = await this.pollOne(feed, { quiet: true });
+		let outcome: PollOutcome;
+		try {
+			outcome = await this.pollOne(feed, { quiet: true });
+		} catch (error) {
+			this.store.removeFeed(feed.id);
+			throw error;
+		}
 		if (outcome.kind === "failed" || outcome.kind === "gone") {
 			this.store.removeFeed(feed.id);
 			return `I could not read that feed: ${outcome.kind === "gone" ? "HTTP 410, it is gone" : outcome.error}.`;
 		}
-		const saved = this.store.feed(feed.id) ?? feed;
+		const saved = this.store.feed(feed.id) ?? this.store.findFeed(outcome.url, target) ?? feed;
 		const count = outcome.kind === "updated" ? outcome.feed.entries.length : 0;
 		return `I follow ${this.describeFeed(saved)} now (${count} ${count === 1 ? "entry" : "entries"} so far), and post its new entries in #${target}. I check it at most every ${Math.round(this.config.pollMinMs / 60_000)} minutes.`;
 	}
@@ -560,6 +626,20 @@ export class PublicistBot {
 			random: this.deps.random,
 		});
 		const post = (text: string, id: string) => options.session?.send({ method: "message", id, params: { room_id: feed.room_id, body: { text, format: "markdown" } } });
+		// Removed while it was fetched: forget the outcome.
+		if (!this.store.feed(feed.id)) return outcome;
+		if (outcome.kind !== "gone" && outcome.url !== feed.url) {
+			const duplicate = this.store.findFeed(outcome.url, feed.room_id);
+			if (feed.added_by === "config") {
+				// FEEDS is matched by its URL: keep it, and tell the owner to update the configuration.
+				this.log(`FEEDS: ${redactUrl(feed.url)} moved permanently to ${redactUrl(outcome.url)}; update the configuration`);
+				outcome.url = feed.url;
+			} else if (duplicate && duplicate.id !== feed.id) {
+				// It moved to a feed that this room already follows: keep that one.
+				this.store.removeFeed(feed.id);
+				return outcome;
+			}
+		}
 		switch (outcome.kind) {
 			case "gone":
 				this.store.removeFeed(feed.id);
@@ -695,7 +775,9 @@ ${isPublic ? `<p>Subscribe: <a href="${feedUrl}">${feedUrl}</a></p>` : `<p>This 
 }
 
 /** A feed entry as a chat message. Entries from another Publicist Bot show their author and room. */
-export function formatEntry(entry: FeedEntry, feedName: string, feedLink?: string): string {
+export function formatEntry(entry: FeedEntry, feedName: string, rawFeedLink?: string): string {
+	const feedLink = rawFeedLink && markdownUrl(rawFeedLink);
+	entry = { ...entry, link: entry.link && markdownUrl(entry.link) };
 	const source = feedLink ? `[${escapeMarkdown(feedName)}](${feedLink})` : `**${escapeMarkdown(feedName)}**`;
 	const apron = entry.apron;
 	if (apron?.text) {
@@ -713,6 +795,11 @@ export function formatEntry(entry: FeedEntry, feedName: string, feedLink?: strin
 	if (entry.summary && entry.summary !== entry.title) lines.push(escapeMarkdown(truncate(entry.summary, 300)));
 	lines.push(`— ${source}${entry.author ? `, ${escapeMarkdown(entry.author)}` : ""}`);
 	return lines.join("\n");
+}
+
+/** A URL that stays one link destination in CommonMark: the characters that end or nest one percent-encoded. */
+export function markdownUrl(url: string): string {
+	return url.replace(/[()[\]<>\s"'`\\]/g, (char) => `%${char.charCodeAt(0).toString(16).toUpperCase().padStart(2, "0")}`);
 }
 
 function constantTimeEqual(a: string, b: string): boolean {
