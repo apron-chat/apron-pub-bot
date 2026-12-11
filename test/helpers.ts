@@ -232,8 +232,13 @@ export class FakeApron {
 					history_log_id: "1",
 				};
 			}
-			case "message":
-				return { message_id: this.post(userId, params.room_id, params.body).message_id };
+			case "message": {
+				if (!params.message_id) return { message_id: this.post(userId, params.room_id, params.body).message_id };
+				const message = this.messages.get(params.message_id);
+				if (!message || message.from.user_id !== userId) throw Object.assign(new Error("Not your message"), { code: -32003 });
+				this.edit(params.message_id, params.deleted ? { deleted: true, body: undefined } : { body: params.body });
+				return { message_id: params.message_id };
+			}
 			case "reactions":
 				this.react(userId, params.message_id, params.emojis);
 				return {};

@@ -20,6 +20,8 @@ export interface Env {
 	PUBLISH_PRIVATE?: string;
 	PUBLISH_ROLES?: string;
 	COMMAND_ROLES?: string;
+	/** A room_id where the bot posts each message as it publishes it. */
+	ANNOUNCE_ROOM?: string;
 
 	FEED_TITLE?: string;
 	FEED_DESCRIPTION?: string;
@@ -63,6 +65,7 @@ export interface Config {
 	publishPrivate: boolean;
 	publishRoles: string[];
 	commandRoles: string[];
+	announceRoom?: string;
 	/** Absent: the server's title (bot.ts feedTitle). */
 	feedTitle?: string;
 	feedDescription?: string;
@@ -163,6 +166,7 @@ export function loadConfig(env: Env): Config {
 		publishRoles: list(env.PUBLISH_ROLES),
 		// The same people publish and change feeds, unless COMMAND_ROLES says otherwise.
 		commandRoles: env.COMMAND_ROLES?.trim() ? list(env.COMMAND_ROLES) : list(env.PUBLISH_ROLES),
+		announceRoom: env.ANNOUNCE_ROOM?.trim() || undefined,
 		feedTitle: env.FEED_TITLE?.trim() || undefined,
 		feedDescription: env.FEED_DESCRIPTION?.trim() || undefined,
 		feedMaxItems: integer(env.FEED_MAX_ITEMS, 50, 1, 500),

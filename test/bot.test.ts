@@ -196,6 +196,48 @@ describe("publishing by reaction", () => {
 	});
 });
 
+describe("ANNOUNCE_ROOM", () => {
+	const announcements = (apron: FakeApron) => [...apron.messages.values()].filter((message) => message.room_id === "news" && message.from.user_id === "pub");
+
+	it("posts each published message there, edits it with the message, and deletes it on unpublish", async () => {
+		const { apron, bot } = await setup({ ANNOUNCE_ROOM: "news" }, { triggers: ["mentions"], before: (apron) => apron.addRoom({ room_id: "news", title: "News" }, ["alice"]) });
+		const message = apron.post("bob", "general", { text: "Big *news*", format: "markdown" });
+		apron.react("alice", message.message_id!, ["📣"]);
+		await bot.tick();
+		expect(announcements(apron)).toHaveLength(1);
+		const [posted] = announcements(apron);
+		expect(posted.body?.text).toBe(`**Bob** in *General*, via [Test Chat](https://bot.test/feed.xml) ([open](https://link.apron.chat/#server=wss://chat.test/ws&room=general&message=${message.message_id})):\n> Big *news*`);
+		expect(apron.rooms.get("news")!.members.has("pub")).toBe(false);
+
+		apron.edit(message.message_id!, { body: { text: "Bigger *news*", format: "markdown" } });
+		await bot.tick();
+		expect(announcements(apron)).toHaveLength(1);
+		expect(apron.messages.get(posted.message_id!)!.body?.text).toContain("> Bigger *news*");
+
+		apron.react("alice", message.message_id!, []);
+		await bot.tick();
+		expect(apron.messages.get(posted.message_id!)!.deleted).toBe(true);
+	});
+
+	it("announces from a webhook call with the bot's own token, and not a message in the room itself", async () => {
+		const { apron, bot } = await setup({ ANNOUNCE_ROOM: "news" }, { before: (apron) => apron.addRoom({ room_id: "news", title: "News" }, ["alice", "pub"]) });
+		const message = apron.post("bob", "general", { text: "Via the webhook" });
+		apron.runResponse(await (await bot.handleWebhook(await apron.recordsCall({ reactions: [apron.react("alice", message.message_id!, ["📣"])] }, { token: "call-token" }))).text());
+		expect(announcements(apron).map((post) => post.body?.text)).toEqual([expect.stringContaining("> Via the webhook")]);
+		const inNews = apron.post("bob", "news", { text: "Already here" });
+		apron.runResponse(await (await bot.handleWebhook(await apron.recordsCall({ reactions: [apron.react("alice", inNews.message_id!, ["📣"])] }))).text());
+		expect(announcements(apron)).toHaveLength(1);
+		expect(await (await feedXml(bot)).text()).toContain("Already here");
+	});
+
+	it("refuses to follow the bot's own feed", async () => {
+		const { apron, bot } = await setup();
+		apron.post("alice", "general", { text: "@pub feed add https://bot.test/feed.xml", mentions: ["pub"] });
+		await bot.tick();
+		expect(apron.sentBy("message").at(-1)!.params.body.text).toContain("That is my own feed");
+	});
+});
+
 describe("rooms the bot has not joined", () => {
 	it("reads public rooms by room_id, so reactions there publish without joining", async () => {
 		const { apron, bot } = await setup();

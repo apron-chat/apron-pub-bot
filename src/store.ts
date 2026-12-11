@@ -46,6 +46,7 @@ const SCHEMA = [
 	`CREATE TABLE IF NOT EXISTS handled (message_id TEXT PRIMARY KEY, at INTEGER NOT NULL)`,
 	`CREATE TABLE IF NOT EXISTS reconcile (message_id TEXT PRIMARY KEY, at INTEGER NOT NULL)`,
 	`CREATE TABLE IF NOT EXISTS room_cursors (room_id TEXT PRIMARY KEY, log_id TEXT NOT NULL)`,
+	`CREATE TABLE IF NOT EXISTS announcements (message_id TEXT PRIMARY KEY, room_id TEXT NOT NULL, announcement_id TEXT NOT NULL)`,
 ];
 
 export interface Item {
@@ -231,6 +232,21 @@ export class Store {
 		const ids = this.sql.exec(`SELECT message_id FROM reconcile ORDER BY at LIMIT ?`, limit).toArray().map((row) => String(row.message_id));
 		for (const id of ids) this.sql.exec(`DELETE FROM reconcile WHERE message_id = ?`, id);
 		return ids;
+	}
+
+	// The bot's post in ANNOUNCE_ROOM for each published message.
+
+	announcement(messageId: string): { room_id: string; announcement_id: string } | undefined {
+		const row = this.sql.exec(`SELECT room_id, announcement_id FROM announcements WHERE message_id = ?`, messageId).toArray()[0];
+		return row ? { room_id: String(row.room_id), announcement_id: String(row.announcement_id) } : undefined;
+	}
+
+	saveAnnouncement(messageId: string, roomId: string, announcementId: string): void {
+		this.sql.exec(`INSERT INTO announcements (message_id, room_id, announcement_id) VALUES (?, ?, ?) ON CONFLICT (message_id) DO UPDATE SET room_id = excluded.room_id, announcement_id = excluded.announcement_id`, messageId, roomId, announcementId);
+	}
+
+	deleteAnnouncement(messageId: string): void {
+		this.sql.exec(`DELETE FROM announcements WHERE message_id = ?`, messageId);
 	}
 
 	// Where the bot last read each public room that it has not joined.

@@ -50,6 +50,11 @@ The feed's title, description, and image come from the server (its `title`, `des
 - Private rooms and their threads never publish unless `PUBLISH_PRIVATE` is on.
 - Feed readers keep what they already fetched. Unpublishing removes the item from the feed,
   not from readers that already have it.
+- With `ANNOUNCE_ROOM`, the bot also posts each message that it publishes in that room, as a
+  followed feed's entry looks, with the author, the room, and a link. It edits the post when the
+  message is edited, and deletes it when the message is unpublished. A message published from
+  that room itself is not posted again. The bot does not follow its own feed: `ANNOUNCE_ROOM`
+  does that at once.
 
 ### The feed
 
@@ -165,6 +170,7 @@ For a custom emoji, add it to the server first (with `ext:emoji`, such as
 | `BOT_NAME` | `Publicist Bot` for an unnamed account | Set, the display name that the bot sets on each run; empty, a name given in chat stays |
 | `PUBLISH_EMOJI` | `📣` | The reaction that publishes; an emoji or a custom emoji key |
 | `CONFIRM_EMOJI` | `✅` | The bot's reaction on published messages |
+| `ANNOUNCE_ROOM` | | A `room_id` where the bot posts each message that it publishes, edits that post when the message is edited, and deletes it when the message is unpublished |
 | `PUBLISH_ROOMS` | any | Comma-separated `room_id`s to publish from and read (threads follow their room) |
 | `PUBLISH_PRIVATE` | `false` | Allow publishing from private rooms |
 | `PUBLISH_ROLES` | anyone | Comma-separated roles, one of which a person needs to publish, and to add or remove feeds. The bot ignores everyone else's publish reactions |

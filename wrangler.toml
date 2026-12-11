@@ -44,6 +44,9 @@ PUBLISH_PRIVATE = "false"
 PUBLISH_ROLES = ""
 # Set only to give feed commands to other roles than PUBLISH_ROLES.
 COMMAND_ROLES = ""
+# A room_id where the bot posts each message as it publishes it, and takes the post down when
+# the message is unpublished; empty: off. The bot needs no invitation to a public room.
+ANNOUNCE_ROOM = ""
 
 # Empty: the server's title and description, from its server frame.
 FEED_TITLE = ""

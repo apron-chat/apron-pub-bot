@@ -23,7 +23,7 @@ import { ApronError, hasEmoji, sameAddress, logIdAfter, nextLogId, type HistoryR
 import { helpText, parseCommand, type Command } from "./commands.ts";
 import { DEFAULT_BOT_NAME, isPublicOrigin, type Config } from "./config.ts";
 import { feedRequest, pollFeed, type PollOutcome } from "./rss/poll.ts";
-import { bodyHtml, renderFeed, type FeedMeta } from "./rss/render.ts";
+import { bodyHtml, messageLink, renderFeed, type FeedMeta } from "./rss/render.ts";
 import type { FeedEntry } from "./rss/parse.ts";
 import { Session } from "./session.ts";
 import type { FeedRow, Item, Store } from "./store.ts";
@@ -490,9 +490,12 @@ export class PublicistBot {
 			if (message.deleted) {
 				this.store.deleteItem(messageId);
 				this.store.bumpFeedVersion(this.now());
+				await this.retract(messageId, context);
 			} else if (message.body) {
-				this.store.saveItem({ ...item, ...this.itemContent(message), room_id: message.room_id ?? item.room_id, updated_at: this.now() });
+				const updated = { ...item, ...this.itemContent(message), room_id: message.room_id ?? item.room_id, updated_at: this.now() };
+				this.store.saveItem(updated);
 				this.store.bumpFeedVersion(this.now());
+				if (updated.text !== item.text || updated.format !== item.format) await this.announce(updated, context);
 			}
 		}
 		// A new message that mentions the bot is a command.
@@ -533,6 +536,7 @@ export class PublicistBot {
 				this.store.deleteItem(set.message_id);
 				this.store.bumpFeedVersion(this.now());
 				context.session.send({ method: "reactions", id: `unpub-${set.message_id}-${set.log_id}`, params: { message_id: set.message_id, emojis: [] } });
+				await this.retract(set.message_id, context);
 			}
 		}
 	}
@@ -554,7 +558,7 @@ export class PublicistBot {
 			return;
 		}
 		const now = this.now();
-		this.store.saveItem({
+		const item: Item = {
 			message_id: set.message_id,
 			room_id: message.room_id ?? roomId,
 			author_id: message.from.user_id,
@@ -562,9 +566,67 @@ export class PublicistBot {
 			publishers: [from.user_id],
 			published_at: now,
 			updated_at: now,
-		});
+		};
+		this.store.saveItem(item);
 		this.store.bumpFeedVersion(now);
 		context.session.send({ method: "reactions", id: `pub-${set.message_id}-${set.log_id}`, params: { message_id: set.message_id, emojis: [this.config.confirmEmoji] } });
+		await this.announce(item, context);
+	}
+
+	// ANNOUNCE_ROOM
+
+	/**
+	 * Posts a published message in ANNOUNCE_ROOM, as a followed feed's entry
+	 * would look, or edits that post when the message was edited. Not for a
+	 * message in that room itself. A failure is logged: the feed has the item.
+	 */
+	private async announce(item: Item, context: Context): Promise<void> {
+		const roomId = this.config.announceRoom;
+		if (!roomId || item.room_id === roomId) return;
+		const room = await this.roomInfo(item.room_id, context);
+		const publicUrl = this.publicUrl();
+		const text = formatEntry(
+			{
+				key: item.message_id,
+				link: this.config.itemLinks ? messageLink(this.config.server, item.room_id, item.message_id) : undefined,
+				apron: { text: item.text, format: item.format, author_id: item.author_id, author_name: item.author_name ?? undefined, room_title: room?.title ?? item.room_id },
+			},
+			this.feedTitle(),
+			this.config.feedAccess === "public" && publicUrl ? `${publicUrl}/feed.xml` : undefined,
+		);
+		const existing = this.store.announcement(item.message_id);
+		await this.withOwnSession(context, async (session) => {
+			if (existing) {
+				await session.request("message", { message_id: existing.announcement_id, room_id: existing.room_id, body: { text, format: "markdown" } });
+				return;
+			}
+			const result = await session.request<{ message_id?: string }>("message", { room_id: roomId, body: { text, format: "markdown" } });
+			if (result.message_id) this.store.saveAnnouncement(item.message_id, roomId, result.message_id);
+		});
+	}
+
+	/** Deletes the announcement of a message that is no longer published. */
+	private async retract(messageId: string, context: Context): Promise<void> {
+		const existing = this.store.announcement(messageId);
+		if (!existing) return;
+		this.store.deleteAnnouncement(messageId);
+		await this.withOwnSession(context, (session) => session.request("message", { message_id: existing.announcement_id, room_id: existing.room_id, deleted: true }));
+	}
+
+	/**
+	 * Runs a task with the bot's own token: a webhook call's token reaches only
+	 * the bot's rooms and the call's (recipes/bot.md step 13), and ANNOUNCE_ROOM
+	 * may be neither. Posting needs no join.
+	 */
+	private async withOwnSession(context: Context, task: (session: Session) => Promise<unknown>): Promise<void> {
+		const session = context.session.inResponse ? this.session(false) : context.session;
+		try {
+			await task(session);
+		} catch (error) {
+			this.log(`announcement failed: ${error instanceof Error ? error.message : String(error)}`);
+		} finally {
+			if (session !== context.session) session.close();
+		}
 	}
 
 	/** Why a user may not publish from a room, or undefined when they may. */
@@ -695,6 +757,7 @@ export class PublicistBot {
 		} catch (error) {
 			return error instanceof Error ? error.message : String(error);
 		}
+		if (this.isOwnFeed(command.url)) return "That is my own feed. To post what I publish in a room, my owner sets ANNOUNCE_ROOM.";
 		const existing = this.store.findFeed(command.url, target);
 		if (existing) return `I already post ${this.describeFeed(existing)} in #${target}.`;
 		if (this.store.feeds().length >= MAX_FEEDS) return `I already follow ${MAX_FEEDS} feeds, my limit.`;
@@ -722,10 +785,20 @@ export class PublicistBot {
 
 	// Feeds that the bot follows
 
+	/** Whether a URL is this bot's own feed, which ANNOUNCE_ROOM posts at once instead. */
+	private isOwnFeed(url: string): boolean {
+		const publicUrl = this.publicUrl();
+		try {
+			return !!publicUrl && new URL(url).origin === new URL(publicUrl).origin;
+		} catch {
+			return false;
+		}
+	}
+
 	private syncStaticFeeds(): void {
-		const configured = new Set(this.config.staticFeeds.map((feed) => `${feed.room_id}\n${feed.url}`));
+		const configured = new Set(this.config.staticFeeds.filter((feed) => !this.isOwnFeed(feed.url)).map((feed) => `${feed.room_id}\n${feed.url}`));
 		for (const feed of this.store.feeds()) if (feed.added_by === "config" && !configured.has(`${feed.room_id}\n${feed.url}`)) this.store.removeFeed(feed.id);
-		for (const feed of this.config.staticFeeds) if (!this.store.findFeed(feed.url, feed.room_id)) this.store.addFeed({ ...feed, added_by: "config", now: this.now() });
+		for (const feed of this.config.staticFeeds) if (!this.isOwnFeed(feed.url) && !this.store.findFeed(feed.url, feed.room_id)) this.store.addFeed({ ...feed, added_by: "config", now: this.now() });
 	}
 
 	async pollFeeds(): Promise<void> {
