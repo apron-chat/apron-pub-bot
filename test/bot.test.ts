@@ -239,8 +239,8 @@ describe("feed commands and polling", () => {
 		expect(await run("@pub feed list")).toContain("I post no feeds");
 	});
 
-	it("refuses feed changes from people without COMMAND_ROLES, and answers bad feeds", async () => {
-		const { apron, bot } = await setup({ COMMAND_ROLES: "admin" }, { fetcher });
+	it("refuses feed changes from people without PUBLISH_ROLES, and answers bad feeds", async () => {
+		const { apron, bot } = await setup({ PUBLISH_ROLES: "admin" }, { fetcher });
 		const ask = async (user: string, text: string) => {
 			const message = apron.post(user, "general", { text, mentions: ["pub"] });
 			const [reply] = apron.runResponse(await (await bot.handleWebhook(await apron.recordsCall({ messages: [message] }))).text());

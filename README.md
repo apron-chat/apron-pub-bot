@@ -35,7 +35,7 @@ The bot only sees rooms that it has joined. Add it to each room that should be a
 
 ### Publishing
 
-- Anyone in a room may publish by reacting, unless `PUBLISH_ROLES` limits it. Bots never can.
+- Anyone in a room may publish by reacting, unless `PUBLISH_ROLES` limits it. The bot ignores the publish reactions of everyone else, and of bots.
 - A message stays published while at least one person's reactions hold the publish emoji.
 - Edits to a published message update its feed item, and deleting the message removes it.
 - Private rooms and their threads never publish unless `PUBLISH_PRIVATE` is on.
@@ -115,7 +115,7 @@ Mention the bot:
 | `feed url` | Say where the bot's own feed is |
 | anything else | Help |
 
-`COMMAND_ROLES` limits who may add and remove feeds.
+`PUBLISH_ROLES` (or `COMMAND_ROLES`, when set) limits who may add and remove feeds. Anyone may list them.
 
 ## Setup
 
@@ -149,8 +149,8 @@ For a custom emoji, add it to the server first (with `ext:emoji`, such as
 | `CONFIRM_EMOJI` | `✅` | The bot's reaction on published messages |
 | `PUBLISH_ROOMS` | any | Comma-separated `room_id`s to publish from (threads follow their room) |
 | `PUBLISH_PRIVATE` | `false` | Allow publishing from private rooms |
-| `PUBLISH_ROLES` | anyone | Comma-separated roles, one of which a person needs to publish |
-| `COMMAND_ROLES` | anyone | Comma-separated roles, one of which a person needs to add or remove feeds |
+| `PUBLISH_ROLES` | anyone | Comma-separated roles, one of which a person needs to publish, and to add or remove feeds. The bot ignores everyone else's publish reactions |
+| `COMMAND_ROLES` | `PUBLISH_ROLES` | Other roles for adding and removing feeds, when they differ |
 | `FEED_TITLE` | `Published from Apron` | The feed's title |
 | `FEED_DESCRIPTION` | | The feed's description |
 | `FEED_MAX_ITEMS` | `50` | Items in the feed |

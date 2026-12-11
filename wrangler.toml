@@ -31,8 +31,10 @@ CONFIRM_EMOJI = "✅"
 # Comma-separated room_ids to publish from; empty: any room the bot is in.
 PUBLISH_ROOMS = ""
 PUBLISH_PRIVATE = "false"
-# Comma-separated roles; empty: anyone but bots.
+# Comma-separated roles that may publish, and add or remove feeds; empty: anyone but bots.
+# Reactions and commands from anyone else are ignored.
 PUBLISH_ROLES = ""
+# Set only to give feed commands to other roles than PUBLISH_ROLES.
 COMMAND_ROLES = ""
 
 FEED_TITLE = "Published from Apron"

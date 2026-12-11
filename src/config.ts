@@ -139,7 +139,8 @@ export function loadConfig(env: Env): Config {
 		publishRooms: list(env.PUBLISH_ROOMS),
 		publishPrivate: flag(env.PUBLISH_PRIVATE, false),
 		publishRoles: list(env.PUBLISH_ROLES),
-		commandRoles: list(env.COMMAND_ROLES),
+		// The same people publish and change feeds, unless COMMAND_ROLES says otherwise.
+		commandRoles: env.COMMAND_ROLES?.trim() ? list(env.COMMAND_ROLES) : list(env.PUBLISH_ROLES),
 		feedTitle: env.FEED_TITLE?.trim() || "Published from Apron",
 		feedDescription: env.FEED_DESCRIPTION?.trim() || "Messages picked for publishing in an Apron chat",
 		feedMaxItems: integer(env.FEED_MAX_ITEMS, 50, 1, 500),
