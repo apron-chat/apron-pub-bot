@@ -7,6 +7,8 @@ main = "src/index.ts"
 compatibility_date = "2026-11-01"
 workers_dev = false
 preview_urls = false
+# Keep variables set in the dashboard, such as ANNOUNCE_ROOM. A [vars] value here still wins.
+keep_vars = true
 routes = [{ pattern = "feed.server.apron.chat", custom_domain = true }]
 
 [triggers]
@@ -37,9 +39,8 @@ PUBLISH_ROOMS = ""
 PUBLISH_PRIVATE = "false"
 PUBLISH_ROLES = "admin,mod"
 COMMAND_ROLES = ""
-# A room_id where the bot posts each message as it publishes it, and takes the post down when
-# the message is unpublished; empty: off. The bot needs no invitation to a public room.
-ANNOUNCE_ROOM = "1797012982397"
+# ANNOUNCE_ROOM (a room_id where the bot posts each message as it publishes it) is set in the
+# Cloudflare dashboard, which keep_vars leaves in place on each deploy.
 # Empty: the server's title, and "Messages picked for publishing on <title>".
 FEED_TITLE = ""
 FEED_DESCRIPTION = ""
