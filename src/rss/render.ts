@@ -20,6 +20,12 @@ export interface FeedMeta {
 	link: string;
 	/** The feed's own URL, without a key. */
 	selfUrl: string;
+	/** The archive's next page, of older items (RFC 5005 §3), where there is one. */
+	nextUrl?: string;
+	/** On an archive page: the feed itself, its first page. */
+	firstUrl?: string;
+	/** An https image for the feed: the server's avatar. */
+	image?: string;
 	server: string;
 	/** Before each message_id in a guid: unique to this bot's feed. */
 	guidPrefix: string;
@@ -70,10 +76,44 @@ function embedsHtml(embeds: Embed[]): string {
 	return parts.join("");
 }
 
+export interface SharedLink {
+	url: string;
+	title?: string;
+	description?: string;
+	image?: string;
+	alt?: string;
+}
+
+/**
+ * The first link of a message (LINK_EMOJI), with its preview: the first
+ * http(s) URL in its text, or else of its embeds, and the `og` of the embed
+ * with that URL, which the server fetched (§4.8).
+ */
+export function sharedLink(text: string, embeds: readonly Embed[]): SharedLink | undefined {
+	const inText = /https?:\/\/[^\s<>()[\]"'`]+[^\s<>()[\]"'`.,;:!?]/i.exec(text)?.[0];
+	const url = safeUrl(inText) ?? embeds.map((embed) => safeUrl(embed.url)).find(Boolean);
+	if (!url) return undefined;
+	const embed = embeds.find((entry) => safeUrl(entry.url) === url);
+	const og = embed?.og;
+	return { url, title: og?.title ?? embed?.title, description: og?.description, image: safeUrl(og?.image?.url), alt: og?.image?.alt };
+}
+
+/** Whether an item is the full post (someone reacted with PUBLISH_EMOJI), or only its first link. */
+export function isFullItem(item: Item): boolean {
+	return item.full_publishers.length > 0;
+}
+
 /** A link to a message that any Apron client can open (protocol Appendix A.4). */
 export function messageLink(server: string, roomId: string, messageId: string): string {
 	const pairs = new URLSearchParams({ server, room: roomId, message: messageId }).toString().replace(/%3A/gi, ":").replace(/%2F/gi, "/");
 	return `https://link.apron.chat/#${pairs}`;
+}
+
+/** When a message was posted: its message_id is the log_id of its creation, Unix epoch milliseconds (§2.1). */
+function postedAt(messageId: string): string {
+	const date = new Date(Number(messageId));
+	if (Number.isNaN(date.getTime())) return "";
+	return `${date.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" })}, ${date.toISOString().slice(11, 16)} UTC`;
 }
 
 function rfc822(ms: number): string {
@@ -84,34 +124,67 @@ export function renderFeed(meta: FeedMeta, items: readonly Item[], rooms: (roomI
 	const updated = items.reduce((latest, item) => Math.max(latest, item.updated_at), 0);
 	const out: string[] = [
 		`<?xml version="1.0" encoding="UTF-8"?>`,
-		`<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:apron="${APRON_NS}">`,
+		`<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:media="http://search.yahoo.com/mrss/" xmlns:apron="${APRON_NS}">`,
 		`<channel>`,
 		`<title>${escapeXml(meta.title)}</title>`,
 		`<link>${escapeXml(meta.link)}</link>`,
 		`<description>${escapeXml(meta.description)}</description>`,
 		`<atom:link href="${escapeXml(meta.selfUrl)}" rel="self" type="application/rss+xml"/>`,
+		...(meta.firstUrl ? [`<atom:link href="${escapeXml(meta.firstUrl)}" rel="first" type="application/rss+xml"/>`] : []),
+		...(meta.nextUrl ? [`<atom:link href="${escapeXml(meta.nextUrl)}" rel="next" type="application/rss+xml"/>`] : []),
 		`<generator>${escapeXml(meta.generator)}</generator>`,
 		`<ttl>${meta.ttlMinutes}</ttl>`,
 	];
+	if (meta.image) out.push(`<image><url>${escapeXml(meta.image)}</url><title>${escapeXml(meta.title)}</title><link>${escapeXml(meta.link)}</link></image>`);
 	if (updated) out.push(`<lastBuildDate>${rfc822(updated)}</lastBuildDate>`);
 	for (const item of items) {
 		const room = rooms(item.room_id);
+		const author = item.author_name ?? item.author_id;
+		const permalink = messageLink(meta.server, item.room_id, item.message_id);
 		const embeds = JSON.parse(item.embeds) as Embed[];
-		const title = titleFrom(item.text) || embeds[0]?.title || `Message from ${item.author_name ?? item.author_id}`;
-		const html = bodyHtml(item.text, item.format) + embedsHtml(embeds);
+		const full = isFullItem(item);
+		const shared = full ? undefined : sharedLink(item.text, embeds);
+		let title: string;
+		let html: string;
+		let link: string | undefined = meta.itemLinks ? permalink : undefined;
+		// Who wrote or shared it, where, when, and the link to the original post: last, so a reposting bot can tell it from a preview.
+		const byline = (verb: string) =>
+			`<p>${verb} by ${escapeHtml(author)} in ${escapeHtml(room?.title ?? item.room_id)}, ${escapeHtml(postedAt(item.message_id))}${meta.itemLinks ? ` · <a href="${escapeHtml(permalink)}">Original post</a>` : ""}</p>`;
+		const sharedBy = byline("Shared");
+		let image: { url: string; alt?: string } | undefined;
+		if (full) {
+			title = titleFrom(item.text) || embeds[0]?.title || `Message from ${author}`;
+			html = bodyHtml(item.text, item.format) + embedsHtml(embeds) + byline("Posted");
+			const first = embeds.map((embed) => ({ url: safeUrl(embed.og?.image?.url), alt: embed.og?.image?.alt })).find((entry) => entry.url);
+			if (first?.url) image = { url: first.url, alt: first.alt };
+		} else if (shared) {
+			if (shared.image) image = { url: shared.image, alt: shared.alt };
+			// Only the link and its preview: the message's text stays in the chat.
+			link = shared.url;
+			title = shared.title || shared.url;
+			html = (shared.image ? `<p><img src="${escapeHtml(shared.image)}" alt="${escapeHtml(shared.alt ?? title)}"></p>` : "")
+				+ (shared.description ? `<p>${escapeHtml(shared.description)}</p>` : "")
+				+ sharedBy;
+		} else {
+			// The link is gone from the message: its author and room alone.
+			title = `${author} in ${room?.title ?? item.room_id}`;
+			html = sharedBy;
+		}
 		out.push(`<item>`);
 		out.push(`<title>${escapeXml(title)}</title>`);
-		if (meta.itemLinks) out.push(`<link>${escapeXml(messageLink(meta.server, item.room_id, item.message_id))}</link>`);
+		if (link) out.push(`<link>${escapeXml(link)}</link>`);
 		out.push(`<guid isPermaLink="false">${escapeXml(`${meta.guidPrefix}${item.message_id}`)}</guid>`);
 		out.push(`<pubDate>${rfc822(item.published_at)}</pubDate>`);
 		out.push(`<dc:creator>${escapeXml(item.author_name ?? item.author_id)}</dc:creator>`);
+		// Media RSS: the preview image, which readers show as the item's thumbnail.
+		if (image) out.push(`<media:content url="${escapeXml(image.url)}" medium="image">${image.alt ? `<media:description type="plain">${escapeXml(image.alt)}</media:description>` : ""}</media:content>`, `<media:thumbnail url="${escapeXml(image.url)}"/>`);
 		if (room?.title) out.push(`<category>${escapeXml(room.title)}</category>`);
 		out.push(`<description>${escapeXml(html)}</description>`);
 		// Without item links, the feed leaves the server's address out too.
 		out.push(meta.itemLinks ? `<apron:message server="${escapeXml(meta.server)}" id="${escapeXml(item.message_id)}"/>` : `<apron:message id="${escapeXml(item.message_id)}"/>`);
 		out.push(`<apron:room id="${escapeXml(item.room_id)}">${escapeXml(room?.title ?? item.room_id)}</apron:room>`);
 		out.push(`<apron:author id="${escapeXml(item.author_id)}">${escapeXml(item.author_name ?? item.author_id)}</apron:author>`);
-		out.push(`<apron:text format="${escapeXml(item.format)}">${escapeXml(item.text)}</apron:text>`);
+		if (full) out.push(`<apron:text format="${escapeXml(item.format)}">${escapeXml(item.text)}</apron:text>`);
 		out.push(`</item>`);
 	}
 	out.push(`</channel>`, `</rss>`);

@@ -1,17 +1,19 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { PublicistBot } from "../src/bot.ts";
+import { formatEntry, PublicistBot } from "../src/bot.ts";
 import type { Env } from "../src/config.ts";
 import { parseFeed } from "../src/rss/parse.ts";
-import { FakeApron, fakeFetch, memoryStore, newSigner, testConfig } from "./helpers.ts";
+import { Store } from "../src/store.ts";
+import { FakeApron, fakeFetch, memorySql, memoryStore, newSigner, testConfig } from "./helpers.ts";
 
 const RSS = (items: { guid: string; title: string }[]) => `<?xml version="1.0"?>
 <rss version="2.0"><channel><title>Example Blog</title><link>https://blog.test/</link>
 ${items.map((item) => `<item><guid>${item.guid}</guid><title>${item.title}</title><link>https://blog.test/${item.guid}</link><description>About ${item.title}</description></item>`).join("\n")}
 </channel></rss>`;
 
-async function setup(env: Partial<Env> = {}, options: { triggers?: string[]; fetcher?: typeof fetch } = {}) {
+async function setup(env: Partial<Env> = {}, options: { triggers?: string[]; fetcher?: typeof fetch; before?: (apron: FakeApron) => void } = {}) {
 	const apron = new FakeApron(await newSigner());
 	if (options.triggers) apron.triggers = options.triggers;
+	options.before?.(apron);
 	const store = memoryStore();
 	const logs: string[] = [];
 	const bot = new PublicistBot({ config: testConfig(env), store, sockets: apron.sockets, fetcher: options.fetcher, log: (line) => logs.push(line), random: () => 0.5 });
@@ -33,6 +35,39 @@ describe("registration", () => {
 		expect(apron.users.get("pub")!.name).toBe("Publicist Bot");
 		expect(apron.pushRegistrations).toEqual([{ kind: "webhook", url: "https://bot.test/apron", triggers: ["mentions", "records"], mode: "full" }]);
 		expect(store.get("endpoint_id")).toBe("wh_test1");
+	});
+
+	it("keeps a name given in chat unless BOT_NAME is set", async () => {
+		const { apron, bot } = await setup();
+		apron.users.set("pub", { ...apron.users.get("pub")!, name: "Herald" });
+		await bot.tick();
+		expect(apron.sentBy("me")).toEqual([]);
+		const { apron: other } = await setup({ BOT_NAME: "Town Crier" });
+		expect(other.users.get("pub")!.name).toBe("Town Crier");
+	});
+
+	it("without PUBLIC_URL, learns its address from the first visit and registers then", async () => {
+		const apron = new FakeApron(await newSigner());
+		const store = memoryStore();
+		const logs: string[] = [];
+		const bot = new PublicistBot({ config: testConfig({ PUBLIC_URL: "" }), store, sockets: apron.sockets, log: (line) => logs.push(line) });
+		await bot.tick();
+		expect(apron.pushRegistrations).toEqual([]);
+		expect(logs.join("\n")).toContain("open the Worker's URL once");
+		// Reactions are still read from history meanwhile.
+		const message = apron.post("bob", "general", { text: "Before the webhook" });
+		apron.react("alice", message.message_id!, ["📣"]);
+		await bot.tick();
+		expect(store.item(message.message_id!)).toBeDefined();
+		// Not an https origin: not learned.
+		bot.serveIndex(new Request("http://pub.example/"));
+		expect(bot.publicUrl()).toBeUndefined();
+		const page = await bot.serveIndex(new Request("https://pub.example/")).text();
+		expect(page).toContain("https://pub.example/feed.xml");
+		bot.serveIndex(new Request("https://other.example/"));
+		expect(bot.publicUrl()).toBe("https://pub.example");
+		await bot.tick();
+		expect(apron.pushRegistrations.at(-1).url).toBe("https://pub.example/apron");
 	});
 
 	it("answers the endpoint verification", async () => {
@@ -162,6 +197,281 @@ describe("publishing by reaction", () => {
 	});
 });
 
+describe("the trigger reactions", () => {
+	const offered = { triggers: ["mentions", "replies", "private", "joined", "records", "reactions"] };
+
+	it("is registered with a filter for the publish emoji in every public room, and without it where refused", async () => {
+		const { apron } = await setup({ PUBLISH_EMOJI: ":publish:" }, { ...offered, before: (apron) => apron.capabilities.push("ext:push_filters") });
+		expect(apron.pushRegistrations).toEqual([
+			{ kind: "webhook", url: "https://bot.test/apron", triggers: ["mentions", "reactions"], mode: "full", ext: { push_filters: { reactions: { emojis: [":publish:", "🔗"], all_public_rooms: true } } } },
+		]);
+		const { apron: strict, logs } = await setup({}, { ...offered, before: (apron) => (apron.capabilities.push("ext:push_filters"), (apron.denyAllPublicRooms = true)) });
+		expect(strict.pushRegistrations.map((params) => params.ext)).toEqual([{ push_filters: { reactions: { emojis: ["📣", "🔗"] } } }]);
+		expect(logs.join("\n")).toContain("all_public_rooms is not allowed");
+		const { apron: plain } = await setup({}, offered);
+		expect(plain.pushRegistrations.map((params) => [params.triggers, params.ext])).toEqual([[["mentions", "reactions"], undefined]]);
+	});
+
+	it("applies each reaction once, whether the call or history brings it first", async () => {
+		const { apron, bot } = await setup({ ANNOUNCE_ROOM: "news" }, { ...offered, before: (apron) => apron.addRoom({ room_id: "news" }, ["alice"]) });
+		const message = apron.post("bob", "general", { text: "Once only" });
+		const added = apron.react("alice", message.message_id!, ["📣"]);
+		apron.runResponse(await (await bot.handleWebhook(await apron.recordsCall({ messages: [message], reactions: [added] }))).text());
+		const removed = apron.react("alice", message.message_id!, []);
+		apron.runResponse(await (await bot.handleWebhook(await apron.recordsCall({ reactions: [removed] }))).text());
+		expect(await (await feedXml(bot)).text()).not.toContain("Once only");
+		const before = apron.sent.length;
+		// History reads both records again, and a retried call brings the first again: nothing changes.
+		await bot.tick();
+		apron.runResponse(await (await bot.handleWebhook(await apron.recordsCall({ messages: [message], reactions: [added] }))).text());
+		expect(await (await feedXml(bot)).text()).not.toContain("Once only");
+		expect(apron.sent.slice(before).filter((frame) => frame.method === "reactions" || (frame.method === "message" && frame.user === "pub"))).toEqual([]);
+	});
+});
+
+describe("LINK_EMOJI", () => {
+	const announced = (apron: FakeApron) => [...apron.messages.values()].filter((post) => post.room_id === "news" && post.from.user_id === "pub" && !post.deleted);
+	const body = {
+		text: "Look at this https://garden.test/post, it is good",
+		embeds: [{ kind: "link", url: "https://garden.test/post", og: { title: "Garden post", description: "How to grow", image: { url: "https://garden.test/img.png", alt: "A garden" } } }],
+	};
+
+	it("publishes only the first link and its preview, and the full post once someone asks for it", async () => {
+		const { apron, bot } = await setup({ ANNOUNCE_ROOM: "news" }, { triggers: ["mentions"], before: (apron) => apron.addRoom({ room_id: "news" }, ["alice"]) });
+		const message = apron.post("bob", "general", body);
+		apron.react("alice", message.message_id!, ["🔗"]);
+		await bot.tick();
+		let xml = await (await feedXml(bot)).text();
+		expect(xml).toContain("<title>Garden post</title>");
+		expect(xml).toContain("<link>https://garden.test/post</link>");
+		expect(xml).toContain("&lt;img src=&quot;https://garden.test/img.png&quot; alt=&quot;A garden&quot;&gt;");
+		expect(xml).toContain("Shared by Bob in");
+		expect(xml).not.toContain("Look at this");
+		expect(xml).not.toContain("apron:text");
+		expect(apron.sentBy("reactions").map((frame) => frame.params.emojis)).toEqual([["✅"]]);
+		const original = `https://link.apron.chat/#server=wss://chat.test/ws&room=general&message=${message.message_id}`;
+		expect(xml).toContain(`Shared by Bob in General, Nov 14, 2023, 22:13 UTC · &lt;a href=&quot;${original.replaceAll("&", "&amp;amp;")}&quot;&gt;Original post&lt;/a&gt;`);
+		expect(xml).toContain('<media:content url="https://garden.test/img.png" medium="image"><media:description type="plain">A garden</media:description></media:content>');
+		const line = `**[Garden post](https://garden.test/post)**\nHow to grow\n— [Test Chat](https://bot.test/feed.xml), shared by Bob in *General* · [original post](${original})`;
+		expect(announced(apron).map((post) => post.body?.text)).toEqual([line]);
+		// Another bot that follows the feed reposts the link, not the post, as the announcement reads.
+		expect(formatEntry((await parseFeed(xml)).entries[0], "Test Chat", "https://bot.test/feed.xml")).toBe(line);
+
+		// 📣 as well: the full post, in the feed and the announcement.
+		apron.react("alice", message.message_id!, ["🔗", "📣"]);
+		await bot.tick();
+		xml = await (await feedXml(bot)).text();
+		expect(xml).toContain("Look at this");
+		expect(announced(apron)).toHaveLength(1);
+		expect(announced(apron)[0].body?.text).toContain("> Look at this");
+		// Back to 🔗 alone: the link again.
+		apron.react("alice", message.message_id!, ["🔗"]);
+		await bot.tick();
+		expect(await (await feedXml(bot)).text()).not.toContain("Look at this");
+		expect(announced(apron)[0].body?.text).toContain("**[Garden post](https://garden.test/post)**");
+	});
+
+	it("keeps items published before it as full posts", () => {
+		const sql = memorySql();
+		sql.exec(`CREATE TABLE items (message_id TEXT PRIMARY KEY, room_id TEXT NOT NULL, author_id TEXT NOT NULL, author_name TEXT, text TEXT NOT NULL, format TEXT NOT NULL DEFAULT 'plain', embeds TEXT NOT NULL DEFAULT '[]', publishers TEXT NOT NULL, published_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`);
+		sql.exec(`INSERT INTO items (message_id, room_id, author_id, text, publishers, published_at, updated_at) VALUES ('1', 'general', 'bob', 'Old', '["alice"]', 1, 1)`);
+		expect(new Store(sql).item("1")!.full_publishers).toEqual(["alice"]);
+	});
+
+	it("does not publish a message without a link, and can be turned off", async () => {
+		const { apron, bot } = await setup({}, { triggers: ["mentions"] });
+		const message = apron.post("bob", "general", { text: "No links here" });
+		apron.react("alice", message.message_id!, ["🔗"]);
+		await bot.tick();
+		expect(await (await feedXml(bot)).text()).not.toContain("<item>");
+		expect(apron.sentBy("reactions")).toEqual([]);
+		const { apron: off, bot: offBot } = await setup({ LINK_EMOJI: "none" }, { triggers: ["mentions"] });
+		off.react("alice", off.post("bob", "general", body).message_id!, ["🔗"]);
+		await offBot.tick();
+		expect(await (await feedXml(offBot)).text()).not.toContain("<item>");
+	});
+});
+
+describe("review fixes", () => {
+	const offered = { triggers: ["mentions", "replies", "private", "joined", "records", "reactions"] };
+
+	it("applies a missed reaction from history even after a newer one of someone else's", async () => {
+		const { apron, bot, store } = await setup({}, offered);
+		const message = apron.post("bob", "general", { text: "Two publishers" });
+		apron.react("alice", message.message_id!, ["📣"]); // its call is lost
+		const bobs = apron.react("bob", message.message_id!, ["📣"]);
+		apron.runResponse(await (await bot.handleWebhook(await apron.recordsCall({ messages: [message], reactions: [bobs] }))).text());
+		await bot.tick();
+		expect(store.item(message.message_id!)!.publishers.sort()).toEqual(["alice", "bob"]);
+		const removed = apron.react("bob", message.message_id!, []);
+		apron.runResponse(await (await bot.handleWebhook(await apron.recordsCall({ reactions: [removed] }))).text());
+		expect(store.item(message.message_id!)?.publishers).toEqual(["alice"]);
+	});
+
+	it("keeps a new room's records when a busy room uses up a run's pages", async () => {
+		const { apron, bot } = await setup({}, { triggers: ["mentions"], before: (apron) => apron.addRoom({ room_id: "busy" }, ["alice", "bob"]) });
+		for (let n = 0; n < 1300; n++) apron.post("bob", "busy", { text: `noise ${n}` });
+		apron.addRoom({ room_id: "fresh" }, ["alice", "bob"]);
+		const message = apron.post("bob", "fresh", { text: "Do not lose me" });
+		apron.react("alice", message.message_id!, ["📣"]);
+		await bot.tick();
+		await bot.tick();
+		expect(await (await feedXml(bot)).text()).toContain("Do not lose me");
+	});
+
+	it("reads no history in a run where no room changed", async () => {
+		const { apron, bot } = await setup({}, { triggers: ["mentions"] });
+		await bot.tick(); // the bot's own name change, if any, settles
+		apron.sent.length = 0;
+		await bot.tick();
+		expect(apron.sentBy("history")).toEqual([]);
+	});
+
+	it("does not run a command again when a call carries its message for a reaction", async () => {
+		const { apron, bot } = await setup({}, offered);
+		const command = apron.post("alice", "general", { text: "@pub feed list", mentions: ["pub"] });
+		const reaction = apron.react("alice", command.message_id!, ["👍"]);
+		const frames = apron.runResponse(await (await bot.handleWebhook(await apron.recordsCall({ messages: [command], reactions: [reaction] }, { matches: [] }))).text());
+		expect(frames).toEqual([]);
+	});
+
+	it("keeps going when a run fails, and polls feeds anyway", async () => {
+		const { apron, bot, logs } = await setup({}, { triggers: ["mentions"] });
+		apron.post("bob", "general", { text: "something new" });
+		apron.historyAcrossRooms = true;
+		const original = apron.handle.bind(apron);
+		apron.handle = (userId, method, params) => {
+			if (method === "history") throw Object.assign(new Error("History limited"), { code: -32002 });
+			return original(userId, method, params);
+		};
+		await expect(bot.tick()).resolves.toBeUndefined();
+		expect(logs.join("\n")).toContain("History limited");
+	});
+});
+
+describe("ANNOUNCE_ROOM", () => {
+	const announcements = (apron: FakeApron) => [...apron.messages.values()].filter((message) => message.room_id === "news" && message.from.user_id === "pub");
+
+	it("posts each published message there, edits it with the message, and deletes it on unpublish", async () => {
+		const { apron, bot } = await setup({ ANNOUNCE_ROOM: "news" }, { triggers: ["mentions"], before: (apron) => apron.addRoom({ room_id: "news", title: "News" }, ["alice"]) });
+		const message = apron.post("bob", "general", { text: "Big *news*", format: "markdown" });
+		apron.react("alice", message.message_id!, ["📣"]);
+		await bot.tick();
+		expect(announcements(apron)).toHaveLength(1);
+		const [posted] = announcements(apron);
+		expect(posted.body?.text).toBe(`**Bob** in *General*, via [Test Chat](https://bot.test/feed.xml) ([original post](https://link.apron.chat/#server=wss://chat.test/ws&room=general&message=${message.message_id})):\n> Big *news*`);
+		expect(apron.rooms.get("news")!.members.has("pub")).toBe(false);
+
+		apron.edit(message.message_id!, { body: { text: "Bigger *news*", format: "markdown" } });
+		await bot.tick();
+		expect(announcements(apron)).toHaveLength(1);
+		expect(apron.messages.get(posted.message_id!)!.body?.text).toContain("> Bigger *news*");
+
+		apron.react("alice", message.message_id!, []);
+		await bot.tick();
+		expect(apron.messages.get(posted.message_id!)!.deleted).toBe(true);
+	});
+
+	it("announces from a webhook call with the bot's own token, and not a message in the room itself", async () => {
+		const { apron, bot } = await setup({ ANNOUNCE_ROOM: "news" }, { before: (apron) => apron.addRoom({ room_id: "news", title: "News" }, ["alice", "pub"]) });
+		const message = apron.post("bob", "general", { text: "Via the webhook" });
+		apron.runResponse(await (await bot.handleWebhook(await apron.recordsCall({ reactions: [apron.react("alice", message.message_id!, ["📣"])] }, { token: "call-token" }))).text());
+		expect(announcements(apron).map((post) => post.body?.text)).toEqual([expect.stringContaining("> Via the webhook")]);
+		const inNews = apron.post("bob", "news", { text: "Already here" });
+		apron.runResponse(await (await bot.handleWebhook(await apron.recordsCall({ reactions: [apron.react("alice", inNews.message_id!, ["📣"])] }))).text());
+		expect(announcements(apron)).toHaveLength(1);
+		expect(await (await feedXml(bot)).text()).toContain("Already here");
+	});
+
+	it("refuses to follow the bot's own feed", async () => {
+		const { apron, bot } = await setup();
+		apron.post("alice", "general", { text: "@pub feed add https://bot.test/feed.xml", mentions: ["pub"] });
+		await bot.tick();
+		expect(apron.sentBy("message").at(-1)!.params.body.text).toContain("That is my own feed");
+	});
+});
+
+describe("rooms the bot has not joined", () => {
+	it("reads public rooms by room_id, so reactions there publish without joining", async () => {
+		const { apron, bot } = await setup();
+		apron.addRoom({ room_id: "lounge", title: "Lounge" }, ["alice", "bob"]);
+		apron.addRoom({ room_id: "hideout", title: "Hideout", private: true }, ["alice", "bob"]);
+		await bot.tick();
+		const message = apron.post("bob", "lounge", { text: "Said in the lounge" });
+		apron.react("alice", message.message_id!, ["📣"]);
+		const hidden = apron.post("bob", "hideout", { text: "Said in the hideout" });
+		apron.react("alice", hidden.message_id!, ["📣"]);
+		apron.sent.length = 0;
+		await bot.tick();
+		const xml = await (await feedXml(bot)).text();
+		expect(xml).toContain("Said in the lounge");
+		expect(xml).not.toContain("Said in the hideout");
+		expect(apron.sentBy("reactions").map((frame) => frame.params)).toEqual([{ message_id: message.message_id, emojis: ["✅"] }]);
+		expect(apron.rooms.get("lounge")!.members.has("pub")).toBe(false);
+		// The next run reads the bot's own ✅, and the one after reads nothing: no room changed.
+		await bot.tick();
+		apron.sent.length = 0;
+		await bot.tick();
+		expect(apron.sentBy("history").filter((frame) => frame.params.room_id)).toEqual([]);
+		expect(apron.sentBy("reactions")).toEqual([]);
+	});
+
+	it("reads a room made since the last run from its start, and an old room from now on", async () => {
+		// Made before the bot first listed rooms: what came before is not acted on.
+		const { apron, bot } = await setup({}, {
+			before: (apron) => {
+				apron.addRoom({ room_id: "old" }, ["alice", "bob"]);
+				apron.react("alice", apron.post("bob", "old", { text: "Old news" }).message_id!, ["📣"]);
+			},
+		});
+		apron.addRoom({ room_id: "new" }, ["alice", "bob"]);
+		const message = apron.post("bob", "new", { text: "First words" });
+		apron.react("alice", message.message_id!, ["📣"]);
+		await bot.tick();
+		const xml = await (await feedXml(bot)).text();
+		expect(xml).toContain("First words");
+		expect(xml).not.toContain("Old news");
+	});
+
+	it("reads unjoined threads, one parent room's a run, in turn", async () => {
+		const { apron, bot } = await setup({}, {
+			triggers: ["mentions"],
+			before: (apron) => {
+				apron.addRoom({ room_id: "lounge", title: "Lounge" }, ["alice", "bob"]);
+				apron.addRoom({ room_id: "t-general", title: "Plans", parent_room_id: "general" }, ["alice", "bob"]);
+				apron.addRoom({ room_id: "t-lounge", title: "Chatter", parent_room_id: "lounge" }, ["alice", "bob"]);
+			},
+		});
+		await bot.tick(); // lounge's turn; general's was the first run's
+		const publish = (roomId: string, text: string) => apron.react("alice", apron.post("bob", roomId, { text }).message_id!, ["📣"]);
+		publish("t-general", "In general's thread");
+		publish("t-lounge", "In lounge's thread");
+		await bot.tick();
+		await bot.tick();
+		let xml = await (await feedXml(bot)).text();
+		expect(xml).toContain("In general's thread");
+		expect(xml).toContain("In lounge's thread");
+		// A thread made since its parent's last turn is read from its start.
+		apron.addRoom({ room_id: "t-new", title: "New", parent_room_id: "lounge" }, ["alice", "bob"]);
+		publish("t-new", "In a new thread");
+		await bot.tick();
+		await bot.tick();
+		xml = await (await feedXml(bot)).text();
+		expect(xml).toContain("In a new thread");
+		expect([...apron.rooms.values()].some((room) => room.members.has("pub") && room.parent_room_id)).toBe(false);
+	});
+
+	it("reads only PUBLISH_ROOMS when set", async () => {
+		const { apron, bot } = await setup({ PUBLISH_ROOMS: "general" });
+		apron.addRoom({ room_id: "lounge" }, ["alice", "bob"]);
+		await bot.tick();
+		apron.post("bob", "lounge", { text: "Elsewhere" });
+		apron.sent.length = 0;
+		await bot.tick();
+		expect(apron.sentBy("history").filter((frame) => frame.params.room_id)).toEqual([]);
+	});
+});
+
 describe("recovery", () => {
 	it("publishes the newest snapshot of a message that was edited before the reaction", async () => {
 		const { apron, bot } = await setup();
@@ -197,6 +507,53 @@ describe("recovery", () => {
 		expect(failed.status).toBe(204);
 		await bot.tick();
 		expect(apron.sentBy("reactions").map((frame) => frame.params)).toEqual([{ message_id: message.message_id, emojis: ["✅"] }]);
+	});
+});
+
+describe("feed title", () => {
+	it("is the server's title unless FEED_TITLE is set, and the host without either", async () => {
+		const { apron, bot } = await setup();
+		expect(await (await feedXml(bot)).text()).toContain("<title>Test Chat</title>");
+		expect(await (await feedXml(bot)).text()).toContain("<description>Messages picked for publishing on Test Chat</description>");
+		apron.title = undefined;
+		await bot.tick();
+		expect(await (await feedXml(bot)).text()).toContain("<title>chat.test</title>");
+		const { bot: named } = await setup({ FEED_TITLE: "Our picks" });
+		expect(await (await feedXml(named)).text()).toContain("<title>Our picks</title>");
+	});
+
+	it("takes its description and image from the server", async () => {
+		const { apron, bot } = await setup();
+		apron.description = "Talk about **gardens** & [seeds](https://seeds.test)";
+		apron.avatar = "https://chat.test/icon.png";
+		await bot.tick();
+		const xml = await (await feedXml(bot)).text();
+		expect(xml).toContain("<description>Talk about gardens &amp; seeds</description>");
+		expect(xml).toContain("<image><url>https://chat.test/icon.png</url><title>Test Chat</title><link>https://bot.test/</link></image>");
+		// Only https images; FEED_DESCRIPTION wins.
+		apron.avatar = "data:image/png;base64,AAAA";
+		await bot.tick();
+		expect(await (await feedXml(bot)).text()).not.toContain("<image>");
+		const { bot: described } = await setup({ FEED_DESCRIPTION: "Our garden" }, { before: (apron) => (apron.description = "Ignored") });
+		expect(await (await feedXml(described)).text()).toContain("<description>Our garden</description>");
+	});
+});
+
+describe("archive", () => {
+	it("keeps every item, and pages back through them past FEED_MAX_ITEMS", async () => {
+		const { bot, store } = await setup({ FEED_MAX_ITEMS: "2", FEED_ACCESS: "private", FEED_KEYS: "ada=abcdefghijklmnop1234" });
+		for (let n = 1; n <= 5; n++) store.saveItem({ message_id: String(1_700_000_000_000 + n), room_id: "general", author_id: "bob", author_name: "Bob", text: `Item ${n}`, format: "plain", embeds: "[]", publishers: ["alice"], full_publishers: ["alice"], published_at: n * 1000, updated_at: n * 1000 });
+		const pages: string[][] = [];
+		let url: string | undefined = "https://bot.test/feed.xml?key=abcdefghijklmnop1234";
+		while (url) {
+			const xml = await (await feedXml(bot, url)).text();
+			pages.push([...xml.matchAll(/<title>(Item \d)<\/title>/g)].map((match) => match[1]));
+			url = /<atom:link href="([^"]+)" rel="next"/.exec(xml)?.[1].replaceAll("&amp;", "&");
+			if (url) expect(url).toContain("key=abcdefghijklmnop1234");
+			if (pages.length > 1) expect(xml).toContain('rel="first"');
+		}
+		expect(pages).toEqual([["Item 5", "Item 4"], ["Item 3", "Item 2"], ["Item 1"]]);
+		expect((await feedXml(bot, "https://bot.test/archive.xml?before=nope&key=abcdefghijklmnop1234")).status).toBe(400);
 	});
 });
 

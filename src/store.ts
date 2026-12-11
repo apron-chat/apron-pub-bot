@@ -22,6 +22,7 @@ const SCHEMA = [
 		format TEXT NOT NULL DEFAULT 'plain',
 		embeds TEXT NOT NULL DEFAULT '[]',
 		publishers TEXT NOT NULL,
+		full_publishers TEXT NOT NULL DEFAULT '[]',
 		published_at INTEGER NOT NULL,
 		updated_at INTEGER NOT NULL
 	)`,
@@ -45,6 +46,9 @@ const SCHEMA = [
 	`CREATE TABLE IF NOT EXISTS feed_seen (feed_id INTEGER NOT NULL, key TEXT NOT NULL, seen_at INTEGER NOT NULL, PRIMARY KEY (feed_id, key))`,
 	`CREATE TABLE IF NOT EXISTS handled (message_id TEXT PRIMARY KEY, at INTEGER NOT NULL)`,
 	`CREATE TABLE IF NOT EXISTS reconcile (message_id TEXT PRIMARY KEY, at INTEGER NOT NULL)`,
+	`CREATE TABLE IF NOT EXISTS room_cursors (room_id TEXT PRIMARY KEY, log_id TEXT NOT NULL)`,
+	`CREATE TABLE IF NOT EXISTS reaction_seen (message_id TEXT NOT NULL, user_id TEXT NOT NULL, log_id TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (message_id, user_id))`,
+	`CREATE TABLE IF NOT EXISTS announcements (message_id TEXT PRIMARY KEY, room_id TEXT NOT NULL, announcement_id TEXT NOT NULL, text TEXT NOT NULL)`,
 ];
 
 export interface Item {
@@ -56,6 +60,8 @@ export interface Item {
 	format: string;
 	embeds: string;
 	publishers: string[];
+	/** Those of `publishers` who reacted with PUBLISH_EMOJI: with any, the item is the full post; else its first link (LINK_EMOJI). */
+	full_publishers: string[];
 	published_at: number;
 	updated_at: number;
 }
@@ -84,12 +90,19 @@ export interface RoomRow {
 }
 
 function itemFrom(row: Record<string, unknown>): Item {
-	return { ...(row as unknown as Item), publishers: JSON.parse(String(row.publishers)) as string[] };
+	return { ...(row as unknown as Item), publishers: JSON.parse(String(row.publishers)) as string[], full_publishers: JSON.parse(String(row.full_publishers ?? "[]")) as string[] };
 }
 
 export class Store {
 	constructor(private sql: Sql) {
 		for (const statement of SCHEMA) sql.exec(statement);
+		// Items from before LINK_EMOJI were full posts.
+		try {
+			sql.exec(`SELECT full_publishers FROM items LIMIT 0`);
+		} catch {
+			sql.exec(`ALTER TABLE items ADD COLUMN full_publishers TEXT NOT NULL DEFAULT '[]'`);
+			sql.exec(`UPDATE items SET full_publishers = publishers`);
+		}
 	}
 
 	get(key: string): string | undefined {
@@ -135,11 +148,11 @@ export class Store {
 
 	saveItem(item: Item): void {
 		this.sql.exec(
-			`INSERT INTO items (message_id, room_id, author_id, author_name, text, format, embeds, publishers, published_at, updated_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			`INSERT INTO items (message_id, room_id, author_id, author_name, text, format, embeds, publishers, full_publishers, published_at, updated_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			 ON CONFLICT (message_id) DO UPDATE SET room_id = excluded.room_id, author_name = excluded.author_name, text = excluded.text,
-			   format = excluded.format, embeds = excluded.embeds, publishers = excluded.publishers, updated_at = excluded.updated_at`,
-			item.message_id, item.room_id, item.author_id, item.author_name, item.text, item.format, item.embeds, JSON.stringify(item.publishers), item.published_at, item.updated_at,
+			   format = excluded.format, embeds = excluded.embeds, publishers = excluded.publishers, full_publishers = excluded.full_publishers, updated_at = excluded.updated_at`,
+			item.message_id, item.room_id, item.author_id, item.author_name, item.text, item.format, item.embeds, JSON.stringify(item.publishers), JSON.stringify(item.full_publishers), item.published_at, item.updated_at,
 		);
 	}
 
@@ -149,6 +162,14 @@ export class Store {
 
 	latestItems(limit: number): Item[] {
 		return this.sql.exec(`SELECT * FROM items ORDER BY published_at DESC, message_id DESC LIMIT ?`, limit).toArray().map(itemFrom);
+	}
+
+	/** The items after one in the feed's order (newest first): the archive's next page. */
+	itemsBefore(publishedAt: number, messageId: string, limit: number): Item[] {
+		return this.sql
+			.exec(`SELECT * FROM items WHERE published_at < ? OR (published_at = ? AND message_id < ?) ORDER BY published_at DESC, message_id DESC LIMIT ?`, publishedAt, publishedAt, messageId, limit)
+			.toArray()
+			.map(itemFrom);
 	}
 
 	/** Changes on each publish, edit, and unpublish, for the feed's ETag. */
@@ -230,5 +251,48 @@ export class Store {
 		const ids = this.sql.exec(`SELECT message_id FROM reconcile ORDER BY at LIMIT ?`, limit).toArray().map((row) => String(row.message_id));
 		for (const id of ids) this.sql.exec(`DELETE FROM reconcile WHERE message_id = ?`, id);
 		return ids;
+	}
+
+	// The newest set of each user's reactions on each message that the bot
+	// applied (§4.7: each set replaces that user's): the webhook and history
+	// can both bring one, in either order.
+
+	reactionSeen(messageId: string, userId: string): string | undefined {
+		const row = this.sql.exec(`SELECT log_id FROM reaction_seen WHERE message_id = ? AND user_id = ?`, messageId, userId).toArray()[0];
+		return row ? String(row.log_id) : undefined;
+	}
+
+	markReactionSeen(messageId: string, userId: string, logId: string, now: number): void {
+		this.sql.exec(`INSERT INTO reaction_seen (message_id, user_id, log_id, at) VALUES (?, ?, ?, ?) ON CONFLICT (message_id, user_id) DO UPDATE SET log_id = excluded.log_id, at = excluded.at`, messageId, userId, logId, now);
+		this.sql.exec(`DELETE FROM reaction_seen WHERE at < ?`, now - 30 * 24 * 3600_000);
+	}
+
+	// The bot's post in ANNOUNCE_ROOM for each published message.
+
+	announcement(messageId: string): { room_id: string; announcement_id: string; text: string } | undefined {
+		const row = this.sql.exec(`SELECT room_id, announcement_id, text FROM announcements WHERE message_id = ?`, messageId).toArray()[0];
+		return row ? { room_id: String(row.room_id), announcement_id: String(row.announcement_id), text: String(row.text) } : undefined;
+	}
+
+	saveAnnouncement(messageId: string, roomId: string, announcementId: string, text: string): void {
+		this.sql.exec(`INSERT INTO announcements (message_id, room_id, announcement_id, text) VALUES (?, ?, ?, ?) ON CONFLICT (message_id) DO UPDATE SET room_id = excluded.room_id, announcement_id = excluded.announcement_id, text = excluded.text`, messageId, roomId, announcementId, text);
+	}
+
+	deleteAnnouncement(messageId: string): void {
+		this.sql.exec(`DELETE FROM announcements WHERE message_id = ?`, messageId);
+	}
+
+	// Where the bot last read each public room that it has not joined.
+
+	roomCursors(): Map<string, string> {
+		return new Map(this.sql.exec(`SELECT room_id, log_id FROM room_cursors`).toArray().map((row) => [String(row.room_id), String(row.log_id)]));
+	}
+
+	setRoomCursor(roomId: string, logId: string): void {
+		this.sql.exec(`INSERT INTO room_cursors (room_id, log_id) VALUES (?, ?) ON CONFLICT (room_id) DO UPDATE SET log_id = excluded.log_id`, roomId, logId);
+	}
+
+	deleteRoomCursor(roomId: string): void {
+		this.sql.exec(`DELETE FROM room_cursors WHERE room_id = ?`, roomId);
 	}
 }

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { formatEntry } from "../src/bot.ts";
 import { parseCommand } from "../src/commands.ts";
+import { serverAddress } from "../src/config.ts";
 import { parseFeed } from "../src/rss/parse.ts";
 import { nextPoll, pollFeed, type PollState } from "../src/rss/poll.ts";
 import { bodyHtml } from "../src/rss/render.ts";
@@ -111,6 +112,15 @@ describe("commands", () => {
 	});
 });
 
+describe("config", () => {
+	it("takes APRON_SERVER as a host or an https address", () => {
+		expect(serverAddress("server.apron.chat")).toBe("wss://server.apron.chat/");
+		expect(serverAddress(" https://server.apron.chat ")).toBe("wss://server.apron.chat/");
+		expect(serverAddress("wss://chat.test/ws")).toBe("wss://chat.test/ws");
+		expect(serverAddress("http://127.0.0.1:8080/ws")).toBe("ws://127.0.0.1:8080/ws");
+	});
+});
+
 describe("text", () => {
 	it("redacts credentials and query values", () => {
 		expect(redactUrl("https://me:pw@x.test/f.xml?key=abc&x=1")).toBe("https://…@x.test/f.xml?key=…&x=…");
@@ -128,6 +138,6 @@ describe("text", () => {
 
 	it("formats entries from another Publicist Bot as quotes", () => {
 		const text = formatEntry({ key: "k", link: "https://l.test/", apron: { author_name: "Ada", room_title: "Ideas", text: "Line *one*\nLine two", format: "markdown" } }, "Their feed", "https://them.test/");
-		expect(text).toBe("**Ada** in *Ideas*, via [Their feed](https://them.test/) ([open](https://l.test/)):\n> Line *one*\n> Line two");
+		expect(text).toBe("**Ada** in *Ideas*, via [Their feed](https://them.test/) ([original post](https://l.test/)):\n> Line *one*\n> Line two");
 	});
 });

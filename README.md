@@ -4,8 +4,9 @@ An [Apron](https://github.com/shazow/apron) bot that runs as a Cloudflare Worker
 It does two jobs:
 
 - **Publish**: react to a message with 📣 (or a custom emoji such as `:publish:`), and the
-  bot adds the message to its RSS feed and confirms with ✅. Remove the reaction and the bot
-  takes the message down again.
+  bot adds the message to its RSS feed and confirms with ✅. React with 🔗 instead to share
+  only the message's first link, with its preview. Remove the reaction and the bot takes the
+  message down again.
 - **Follow**: mention the bot with `feed add <url>`, and it posts the feed's new entries in
   the room.
 
@@ -19,36 +20,69 @@ The bot is a webhook bot, as in Apron's [bot recipe](https://github.com/shazow/a
 - A cron trigger runs every 5 minutes. Each run signs in with the bot's token, sets its name,
   registers the webhook `POST /apron` (registering again keeps the same `endpoint_id`), and
   polls the followed feeds that are due.
-- The server calls the webhook for mentions, and, where the server offers the trigger
-  `records`, for every record in the bot's rooms, reactions included. The bot checks each
-  call's Ed25519 signature, answers the endpoint verification, and answers in the response
-  where it can.
-- Where the server does not offer `records` to bots, as on
-  [apron-server-cloudflare](https://github.com/apron-chat/apron-server-cloudflare) today, each
-  cron run reads `history` from where the bot last read. Reactions then take up to 5 minutes
-  to publish. [apron-server-go](https://github.com/apron-chat/apron-server-go) offers `records`,
-  so publishing there is immediate.
+- The server calls the webhook for mentions, and for reactions with the trigger `reactions`.
+  Where the server offers [`ext:push_filters`](https://github.com/shazow/apron/blob/main/extensions/ext_push_filters.md),
+  as apron-server-cloudflare and apron-server-go do, the bot asks only for changes to the
+  publish emoji, in every public room too (`all_public_rooms`), so publishing is immediate
+  without joining rooms. A server that refuses `all_public_rooms` gets the emoji filter alone,
+  for the bot's rooms. On a server without `reactions`, the bot asks for `records`, every
+  record of its rooms. The bot checks each call's Ed25519 signature, answers the endpoint
+  verification, and answers in the response where it can.
+- Each cron run also lists the rooms, and reads `history` only where a room's log moved past
+  where the bot last read it: its joined rooms together (up to 10 pages), then each public room
+  that it has not joined, by its `room_id` (up to 6 pages). A server lists unjoined threads only
+  by their parent, so each run also lists the threads of one public room, in turn, and reads
+  those that changed. A quiet run reads no history, which matters on servers with a daily
+  history allowance (apron-server-cloudflare's free plan: 1000 requests a day). This brings
+  edits and deletes of published messages, and catches reactions that no call brought, within
+  5 minutes. The bot applies each person's reactions on a message once and in order, whichever
+  way they came first. A run that hits a read limit stops there, and the next goes on.
 - The bot keeps its state in one Durable Object with SQLite storage: its webhook endpoint,
-  where it last read, the published messages, and the followed feeds.
+  where it last read in each room, the published messages, and the followed feeds.
 
-The bot only sees rooms that it has joined. Add it to each room that should be able to publish.
+The bot needs no invitation to public rooms. To publish from a private room, add the bot to it
+and set `PUBLISH_PRIVATE`. Without `all_public_rooms`, the bot sees reactions in a thread
+that it has not joined when it reads the thread, on its parent's turn: with 10 public rooms,
+within 50 minutes.
+
+The feed's title, description, and image come from the server (its `title`, `description`, and
+`avatar`), unless `FEED_TITLE` or `FEED_DESCRIPTION` is set.
 
 ### Publishing
 
 - Anyone in a room may publish by reacting, unless `PUBLISH_ROLES` limits it. The bot ignores the publish reactions of everyone else, and of bots.
-- A message stays published while at least one person's reactions hold the publish emoji.
+- `PUBLISH_EMOJI` (📣) publishes the full post. `LINK_EMOJI` (🔗) publishes only the first link
+  in the message, with the preview that the server fetched for it. A message without a link is
+  not published that way. While anyone's reactions hold 📣, the item is the full post; once
+  only 🔗 remains, it is the link again.
+- A message stays published while at least one person's reactions hold either emoji.
 - Edits to a published message update its feed item, and deleting the message removes it.
 - Private rooms and their threads never publish unless `PUBLISH_PRIVATE` is on.
 - Feed readers keep what they already fetched. Unpublishing removes the item from the feed,
   not from readers that already have it.
+- With `ANNOUNCE_ROOM`, the bot also posts each message that it publishes in that room, as a
+  followed feed's entry looks, with the author, the room, and a link. It edits the post when the
+  message is edited, and deletes it when the message is unpublished. A message published from
+  that room itself is not posted again. The bot does not follow its own feed: `ANNOUNCE_ROOM`
+  does that at once.
 
 ### The feed
 
 `GET /feed.xml` serves RSS 2.0 with the newest `FEED_MAX_ITEMS` messages, with `ETag` and
-`Last-Modified` for conditional requests. `GET /` is a small page that links to it.
+`Last-Modified` for conditional requests. `GET /` is a small page that links to it. The bot
+keeps every published message, however many the feed shows; only unpublishing, or deleting the
+message, removes one. The feed links to older pages
+([RFC 5005](https://www.rfc-editor.org/rfc/rfc5005#section-3) paged feed, `<atom:link rel="next">`),
+`GET /archive.xml?before=…`, each of `FEED_MAX_ITEMS` items, back to the first. A private feed's
+key in the query carries on to the next page.
 
-Each item has the message as HTML (Markdown rendered, raw HTML shown as text), and the
-original in elements of the namespace `https://apron.chat/ns/rss/1`:
+A full post's item has the message as HTML (Markdown rendered, raw HTML shown as text), with a
+title from its first line, and links to the message. A shared link's item has the link's
+preview (title, description) and links to it, and not the message's text. Both end with a line
+such as "Posted by Ada in General, Dec 11, 2026, 21:45 UTC · Original post", where "Original post"
+links to the message on link.apron.chat, and carry the preview image as Media RSS
+(`media:content`, `media:thumbnail`), which feed readers show as a thumbnail. Each item carries elements of the namespace `https://apron.chat/ns/rss/1`,
+and `apron:text` only for a full post:
 
 ```xml
 <apron:message server="wss://chat.example/ws" id="1724803200042"/>
@@ -57,10 +91,13 @@ original in elements of the namespace `https://apron.chat/ns/rss/1`:
 <apron:text format="markdown">The **original** text</apron:text>
 ```
 
-Another Publicist Bot that follows the feed reposts such items as a quote with their author
-and room. Item links open the message with any Apron client
+Another Publicist Bot that follows the feed reposts such items with their author, room and
+link: a full post as a quote, a shared link as its title and description. `ANNOUNCE_ROOM` posts
+the same.
+
+Item links open the message with any Apron client
 (`https://link.apron.chat/#server=…&room=…&message=…`). With `ITEM_LINKS` off, the feed leaves
-out the links and the server's address.
+out the links to messages and the server's address.
 
 ### Private feeds
 
@@ -121,8 +158,8 @@ Mention the bot:
 
 1. On the Apron server, make an account for the bot with the role `bot`, and get its bearer
    token. The server must offer the push kind `webhook`.
-2. Add the bot to the rooms that it should publish from.
-3. Set `APRON_SERVER`, `PUBLIC_URL`, and the other settings in `wrangler.toml`.
+2. Set `APRON_SERVER` (the server's host is enough) and any other settings in `wrangler.toml`.
+3. If you publish from private rooms, add the bot to them.
 4. Deploy:
 
    ```sh
@@ -132,11 +169,16 @@ Mention the bot:
    ```
 
    `wrangler.production.toml` is the official instance (server.apron.chat, served at
-   feed.server.apron.chat), deployed with `npm run deploy:production`. Your own instance uses
+   feed.server.apron.chat), deployed with `npm run deploy:production`, or by Cloudflare's Git
+   builds with the deploy command `npx wrangler deploy --config wrangler.production.toml`. Your own instance uses
    `wrangler.toml`.
 
-5. Wait for the first cron run (up to 5 minutes), or start one from the Cloudflare dashboard.
-   The bot then registers its webhook, and the server verifies it.
+5. Open the Worker's URL once, unless you set `PUBLIC_URL`: the bot learns its address from that
+   first visit, and keeps it. Opened at another address later, it stays at the first; set
+   `PUBLIC_URL` to change it. Feed and page links use it, and so does the webhook.
+6. Wait for the next cron run (up to 5 minutes), or start one from the Cloudflare dashboard.
+   The bot then registers its webhook, and the server verifies it. Until then, the bot still
+   reads reactions and commands from history on each run.
 
 For a custom emoji, add it to the server first (with `ext:emoji`, such as
 `/emoji add :publish:`), then set `PUBLISH_EMOJI = ":publish:"`.
@@ -145,18 +187,20 @@ For a custom emoji, add it to the server first (with `ext:emoji`, such as
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `APRON_SERVER` | (required) | The server's address, such as `wss://chat.example/ws` |
+| `APRON_SERVER` | (required) | The server's address, such as `wss://chat.example/ws`, or its host, such as `chat.example` |
 | `BOT_TOKEN` | (required, secret) | The bot account's bearer token |
-| `PUBLIC_URL` | (required) | This Worker's origin, such as `https://apron-pub-bot.you.workers.dev` |
-| `BOT_NAME` | `Publicist Bot` | The display name that the bot sets on each run |
-| `PUBLISH_EMOJI` | `📣` | The reaction that publishes; an emoji or a custom emoji key |
+| `PUBLIC_URL` | learned from the first visit | This Worker's origin, such as `https://my-apron-pub-bot.you.workers.dev` |
+| `BOT_NAME` | `Publicist Bot` for an unnamed account | Set, the display name that the bot sets on each run; empty, a name given in chat stays |
+| `PUBLISH_EMOJI` | `📣` | The reaction that publishes the full post; an emoji or a custom emoji key |
+| `LINK_EMOJI` | `🔗` | The reaction that publishes only the post's first link, with its preview; `none`: off |
 | `CONFIRM_EMOJI` | `✅` | The bot's reaction on published messages |
-| `PUBLISH_ROOMS` | any | Comma-separated `room_id`s to publish from (threads follow their room) |
+| `ANNOUNCE_ROOM` | | A `room_id` where the bot posts each message that it publishes, edits that post when the message is edited, and deletes it when the message is unpublished |
+| `PUBLISH_ROOMS` | any | Comma-separated `room_id`s to publish from and read (threads follow their room) |
 | `PUBLISH_PRIVATE` | `false` | Allow publishing from private rooms |
 | `PUBLISH_ROLES` | anyone | Comma-separated roles, one of which a person needs to publish, and to add or remove feeds. The bot ignores everyone else's publish reactions |
 | `COMMAND_ROLES` | `PUBLISH_ROLES` | Other roles for adding and removing feeds, when they differ |
-| `FEED_TITLE` | `Published from Apron` | The feed's title |
-| `FEED_DESCRIPTION` | | The feed's description |
+| `FEED_TITLE` | the server's title | The feed's title; without one from the server either, its host |
+| `FEED_DESCRIPTION` | the server's description | The feed's description; without one from the server either, `Messages picked for publishing on <title>` |
 | `FEED_MAX_ITEMS` | `50` | Items in the feed |
 | `FEED_ACCESS` | `public` | `public`, or `private` with `FEED_KEYS` |
 | `FEED_KEYS` | | Secret: `name=key` pairs; keys of at least 16 characters from `A-Za-z0-9_-` |
@@ -191,7 +235,7 @@ Then put the token in `.dev.vars` (see `.dev.vars.example`) with
 
 ## Limits
 
-- On servers without the trigger `records` for bots, publishing waits for the next cron run,
-  and the bot sees reactions only in rooms that it joined.
+- On servers without the triggers `reactions` or `records` for bots, publishing waits for the next cron run.
+- Private rooms reach the bot only as a member.
 - Unpublishing cannot reach feed readers that already fetched the item.
 - One Worker serves one Apron server and one feed.

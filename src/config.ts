@@ -6,20 +6,24 @@
 export interface Env {
 	BOT: DurableObjectNamespace;
 
-	/** The Apron server's address (protocol §1), such as `wss://chat.example/ws`. */
+	/** The Apron server's address (protocol §1), such as `wss://chat.example/ws`, or its host alone. */
 	APRON_SERVER: string;
 	/** Secret: the bot account's bearer token (protocol §3.2.1). */
 	BOT_TOKEN: string;
-	/** This Worker's public origin, such as `https://pub-bot.example.workers.dev`. */
-	PUBLIC_URL: string;
+	/** This Worker's public origin, such as `https://pub-bot.example.workers.dev`. Absent: learned from the first visit (bot.ts). */
+	PUBLIC_URL?: string;
 
 	BOT_NAME?: string;
 	PUBLISH_EMOJI?: string;
+	/** A reaction that publishes only the first link of a message, with its preview; "none": off. */
+	LINK_EMOJI?: string;
 	CONFIRM_EMOJI?: string;
 	PUBLISH_ROOMS?: string;
 	PUBLISH_PRIVATE?: string;
 	PUBLISH_ROLES?: string;
 	COMMAND_ROLES?: string;
+	/** A room_id where the bot posts each message as it publishes it. */
+	ANNOUNCE_ROOM?: string;
 
 	FEED_TITLE?: string;
 	FEED_DESCRIPTION?: string;
@@ -53,17 +57,23 @@ export interface StaticFeed {
 export interface Config {
 	server: string;
 	token: string;
-	publicUrl: string;
-	webhookUrl: string;
-	botName: string;
+	/** Absent: the origin of the Worker's first visit (bot.ts publicUrl). */
+	publicUrl?: string;
+	/** Absent: DEFAULT_BOT_NAME, for an account without a name of its own (bot.ts). */
+	botName?: string;
+	/** A reaction that publishes the full post. */
 	publishEmoji: string;
+	/** A reaction that publishes only the post's first link, with its preview; absent: off. */
+	linkEmoji?: string;
 	confirmEmoji: string;
 	publishRooms: string[];
 	publishPrivate: boolean;
 	publishRoles: string[];
 	commandRoles: string[];
-	feedTitle: string;
-	feedDescription: string;
+	announceRoom?: string;
+	/** Absent: the server's title (bot.ts feedTitle). */
+	feedTitle?: string;
+	feedDescription?: string;
 	feedMaxItems: number;
 	feedAccess: FeedAccess;
 	feedKeys: FeedKey[];
@@ -115,38 +125,65 @@ function parseStaticFeeds(raw: string | undefined): StaticFeed[] {
 	});
 }
 
+/**
+ * APRON_SERVER as a WebSocket address: `server.apron.chat` and
+ * `https://server.apron.chat` both mean `wss://server.apron.chat/`
+ * (`http://` means `ws://`, which needs ALLOW_INSECURE).
+ */
+export function serverAddress(raw: string): string {
+	let address = raw.trim();
+	if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(address)) address = `wss://${address}`;
+	address = address.replace(/^https:\/\//i, "wss://").replace(/^http:\/\//i, "ws://");
+	try {
+		const url = new URL(address);
+		return url.pathname === "" ? `${url.origin}/` : url.toString();
+	} catch {
+		return address;
+	}
+}
+
+/** Whether a URL can be the bot's public origin: https (http only with ALLOW_INSECURE). */
+export function isPublicOrigin(url: string, allowInsecure: boolean): boolean {
+	return /^https:\/\/[^/]+$/.test(url) || (allowInsecure && /^http:\/\/[^/]+$/.test(url));
+}
+
 export function loadConfig(env: Env): Config {
 	const allowInsecure = flag(env.ALLOW_INSECURE, false);
 	if (!env.APRON_SERVER) throw new Error("APRON_SERVER is not set");
 	if (!env.BOT_TOKEN) throw new Error("BOT_TOKEN is not set");
-	if (!env.PUBLIC_URL) throw new Error("PUBLIC_URL is not set");
-	const server = env.APRON_SERVER.trim();
+	const server = serverAddress(env.APRON_SERVER);
 	if (!/^wss:\/\//.test(server) && !(allowInsecure && /^ws:\/\//.test(server))) throw new Error("APRON_SERVER must be a wss:// address");
-	const publicUrl = env.PUBLIC_URL.trim().replace(/\/+$/, "");
-	if (!/^https:\/\//.test(publicUrl) && !(allowInsecure && /^http:\/\//.test(publicUrl))) throw new Error("PUBLIC_URL must be an https:// origin");
+	const publicUrl = env.PUBLIC_URL?.trim().replace(/\/+$/, "") || undefined;
+	if (publicUrl && !isPublicOrigin(publicUrl, allowInsecure)) throw new Error("PUBLIC_URL must be an https:// origin");
 	const access = (env.FEED_ACCESS ?? "public").trim().toLowerCase();
 	if (access !== "public" && access !== "private") throw new Error("FEED_ACCESS must be public or private");
 	const feedKeys = parseFeedKeys(env.FEED_KEYS);
+	const itemLinks = flag(env.ITEM_LINKS, true);
+	const publishEmoji = env.PUBLISH_EMOJI?.trim() || "📣";
+	const linkSetting = env.LINK_EMOJI?.trim() || "🔗";
+	const linkEmoji = linkSetting.toLowerCase() === "none" ? undefined : linkSetting;
+	if (linkEmoji === publishEmoji) throw new Error("LINK_EMOJI must differ from PUBLISH_EMOJI");
 	if (access === "private" && !feedKeys.length) throw new Error("FEED_ACCESS is private, but FEED_KEYS lists no key");
 	return {
 		server,
 		token: env.BOT_TOKEN.trim(),
 		publicUrl,
-		webhookUrl: `${publicUrl}/apron`,
-		botName: env.BOT_NAME?.trim() || DEFAULT_BOT_NAME,
-		publishEmoji: env.PUBLISH_EMOJI?.trim() || "📣",
+		botName: env.BOT_NAME?.trim() || undefined,
+		publishEmoji,
+		linkEmoji,
 		confirmEmoji: env.CONFIRM_EMOJI?.trim() || "✅",
 		publishRooms: list(env.PUBLISH_ROOMS),
 		publishPrivate: flag(env.PUBLISH_PRIVATE, false),
 		publishRoles: list(env.PUBLISH_ROLES),
 		// The same people publish and change feeds, unless COMMAND_ROLES says otherwise.
 		commandRoles: env.COMMAND_ROLES?.trim() ? list(env.COMMAND_ROLES) : list(env.PUBLISH_ROLES),
-		feedTitle: env.FEED_TITLE?.trim() || "Published from Apron",
-		feedDescription: env.FEED_DESCRIPTION?.trim() || "Messages picked for publishing in an Apron chat",
+		announceRoom: env.ANNOUNCE_ROOM?.trim() || undefined,
+		feedTitle: env.FEED_TITLE?.trim() || undefined,
+		feedDescription: env.FEED_DESCRIPTION?.trim() || undefined,
 		feedMaxItems: integer(env.FEED_MAX_ITEMS, 50, 1, 500),
 		feedAccess: access,
 		feedKeys,
-		itemLinks: flag(env.ITEM_LINKS, true),
+		itemLinks,
 		staticFeeds: parseStaticFeeds(env.FEEDS),
 		pollMinMs: integer(env.POLL_MIN_MINUTES, 60, 15, 24 * 60) * 60_000,
 		pollMaxMs: integer(env.POLL_MAX_MINUTES, 24 * 60, 60, 7 * 24 * 60) * 60_000,
