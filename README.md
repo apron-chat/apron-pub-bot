@@ -150,7 +150,7 @@ Mention the bot:
 | `feed remove <url or number> [#room]` | Stop posting a feed |
 | `feed list [#room]` | List the feeds posted in a room |
 | `feed url` | Say where the bot's own feed is |
-| anything else | Help |
+| `help`, or anything else | Reply with help: the feed's URL, the reactions, who may use them, the announce room, and these commands |
 
 `PUBLISH_ROLES` (or `COMMAND_ROLES`, when set) limits who may add and remove feeds. Anyone may list them.
 
