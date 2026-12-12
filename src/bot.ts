@@ -873,7 +873,19 @@ export class PublicistBot {
 	}
 
 	private async runCommand(command: Command, roomId: string, from: User, context: Context): Promise<string> {
-		if (command.kind === "help") return helpText(context.self.user_id, this.config.publishEmoji, this.config.confirmEmoji);
+		if (command.kind === "help") {
+			const publicUrl = this.publicUrl();
+			return helpText({
+				botId: context.self.user_id,
+				publishEmoji: this.config.publishEmoji,
+				linkEmoji: this.config.linkEmoji,
+				confirmEmoji: this.config.confirmEmoji,
+				publishRoles: this.config.publishRoles,
+				commandRoles: this.config.commandRoles,
+				feedUrl: this.config.feedAccess === "public" && publicUrl ? `${publicUrl}/feed.xml` : undefined,
+				announceRoom: this.config.announceRoom,
+			});
+		}
 		if (command.kind === "published") {
 			if (this.config.feedAccess === "private") return "My feed is private. Its owner gives each reader a key of their own.";
 			const publicUrl = this.publicUrl();
