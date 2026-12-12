@@ -774,12 +774,19 @@ export class PublicistBot {
 
 	/** Why a user may not publish from a room, or undefined when they may. */
 	private async publishRefusal(roomId: string, from: User, context: Context): Promise<string | undefined> {
+		const refusal = await this.roomRefusal(roomId, context);
+		if (refusal) return refusal;
+		if (!(await this.hasRole(this.config.publishRoles, from, roomId, context))) return "user has none of PUBLISH_ROLES";
+		return undefined;
+	}
+
+	/** Why nobody may publish from a room, or undefined when its messages may be published. */
+	private async roomRefusal(roomId: string, context: Context): Promise<string | undefined> {
 		const room = await this.roomInfo(roomId, context);
 		const parent = room?.parent_room_id ? await this.roomInfo(room.parent_room_id, context) : undefined;
 		if (this.config.publishRooms.length && !this.config.publishRooms.includes(roomId) && !(room?.parent_room_id && this.config.publishRooms.includes(room.parent_room_id))) return "room is not in PUBLISH_ROOMS";
 		if (!this.config.publishPrivate && (room?.private || parent?.private)) return "room is private";
 		if (!this.config.publishPrivate && !room) return "room is unknown, so it may be private";
-		if (!(await this.hasRole(this.config.publishRoles, from, roomId, context))) return "user has none of PUBLISH_ROLES";
 		return undefined;
 	}
 
@@ -873,7 +880,22 @@ export class PublicistBot {
 	}
 
 	private async runCommand(command: Command, roomId: string, from: User, context: Context): Promise<string> {
-		if (command.kind === "help") return helpText(context.self.user_id, this.config.publishEmoji, this.config.confirmEmoji);
+		if (command.kind === "help") {
+			const publicUrl = this.publicUrl();
+			return helpText({
+				botId: context.self.user_id,
+				publishEmoji: this.config.publishEmoji,
+				linkEmoji: this.config.linkEmoji,
+				confirmEmoji: this.config.confirmEmoji,
+				publishRoles: this.config.publishRoles,
+				commandRoles: this.config.commandRoles,
+				feedUrl: this.config.feedAccess === "public" && publicUrl ? `${publicUrl}/feed.xml` : undefined,
+				itemLinks: this.config.itemLinks,
+				// Inside the announce room, its own messages are not announced again.
+				announceRoom: this.config.announceRoom === roomId ? undefined : this.config.announceRoom,
+				publishesHere: !(await this.roomRefusal(roomId, context)),
+			});
+		}
 		if (command.kind === "published") {
 			if (this.config.feedAccess === "private") return "My feed is private. Its owner gives each reader a key of their own.";
 			const publicUrl = this.publicUrl();

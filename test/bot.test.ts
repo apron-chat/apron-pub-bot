@@ -644,7 +644,7 @@ describe("feed commands and polling", () => {
 		expect(await ask("bob", "@pub feed add https://blog.test/feed.xml")).toContain("Only people with the role `admin`");
 		expect(await ask("alice", "@pub feed add https://blog.test/missing.xml")).toContain("I could not read that feed: HTTP 404");
 		expect(await ask("alice", "@pub feed add http://blog.test/feed.xml")).toContain("must start with https://");
-		expect(await ask("bob", "@pub hello")).toContain("React to a message with 📣");
+		expect(await ask("bob", "@pub hello")).toContain("React 📣 to publish");
 	});
 
 	it("keeps following a FEEDS entry that moved permanently, and merges a moved feed into one already followed", async () => {

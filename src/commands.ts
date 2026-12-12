@@ -41,14 +41,53 @@ export function parseCommand(text: string, botId: string): Command {
 	return { kind: "help" };
 }
 
-export function helpText(botId: string, publishEmoji: string, confirmEmoji: string): string {
-	return [
-		`React to a message with ${publishEmoji} to publish it to my RSS feed. I confirm with ${confirmEmoji}. Remove every ${publishEmoji} to take it down again.`,
+export interface HelpOptions {
+	botId: string;
+	publishEmoji: string;
+	/** Absent when LINK_EMOJI is "none". */
+	linkEmoji?: string;
+	confirmEmoji: string;
+	/** Empty: anyone. */
+	publishRoles: readonly string[];
+	commandRoles: readonly string[];
+	/** The public feed's URL; absent for a private feed or before the bot knows its address. */
+	feedUrl?: string;
+	/** Whether entries link back to the message (ITEM_LINKS). */
+	itemLinks: boolean;
+	/** Left out inside the announce room, whose own messages are not announced again. */
+	announceRoom?: string;
+	/** Whether messages in the room that asked may be published (PUBLISH_ROOMS, PUBLISH_PRIVATE). */
+	publishesHere: boolean;
+}
+
+/** Who may do something, from a role list: "anyone", or "people with the role `admin` or `mod`". Any one role is enough. */
+function who(roles: readonly string[]): string {
+	if (!roles.length) return "anyone";
+	const names = roles.map((role) => `\`${role}\``);
+	return `people with the role ${names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} or ${names[names.length - 1]}`}`;
+}
+
+/** The reply to `@bot help`, and to any mention that is not a command. Lines follow the configuration. */
+export function helpText(options: HelpOptions): string {
+	const mention = `@${options.botId}`;
+	const lines = [
+		options.feedUrl ? `I publish picked messages from this server as an RSS feed: ${options.feedUrl}` : "I publish picked messages from this server as an RSS feed.",
 		"",
-		"Commands:",
-		`- \`@${botId} feed add <url> [#room]\`: post the feed's new entries in this room, or in #room`,
-		`- \`@${botId} feed remove <url or number> [#room]\`: stop posting a feed`,
-		`- \`@${botId} feed list [#room]\`: list the feeds that I post here`,
-		`- \`@${botId} feed url\`: where my own feed is`,
-	].join("\n");
+		`**Publishing** (${who(options.publishRoles)}):`,
+	];
+	if (!options.publishesHere) lines.push("- Messages in this room can't be published.");
+	lines.push(`- React ${options.publishEmoji} to publish the whole message, with its author${options.itemLinks ? " and a link back to it" : ""}.`);
+	if (options.linkEmoji) lines.push(`- React ${options.linkEmoji} to share only the first link in the message, with its preview.`);
+	lines.push(`- I confirm with ${options.confirmEmoji}. It stays published until everyone who reacted takes their reaction off.`);
+	if (options.announceRoom) lines.push(`- I also post what I publish in #${options.announceRoom}.`);
+	lines.push(
+		"",
+		`**Feeds** (${who(options.commandRoles)} can add and remove):`,
+		`- \`${mention} feed add <url> [#room]\`: post the feed's new entries in this room, or in another room`,
+		`- \`${mention} feed remove <url or number> [#room]\`: stop posting a feed`,
+		`- \`${mention} feed list [#room]\`: list the feeds that I post here`,
+		`- \`${mention} feed url\`: where my own feed is`,
+		`- \`${mention} help\`: this message`,
+	);
+	return lines.join("\n");
 }

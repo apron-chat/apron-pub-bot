@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { formatEntry } from "../src/bot.ts";
-import { parseCommand } from "../src/commands.ts";
+import { helpText, parseCommand } from "../src/commands.ts";
 import { serverAddress } from "../src/config.ts";
 import { parseFeed } from "../src/rss/parse.ts";
 import { nextPoll, pollFeed, type PollState } from "../src/rss/poll.ts";
@@ -109,6 +109,26 @@ describe("commands", () => {
 		expect(parseCommand("@pub feed url", "pub")).toEqual({ kind: "published" });
 		expect(parseCommand("@pub what?", "pub")).toEqual({ kind: "help" });
 		expect(parseCommand("@pub feed add https://x.test/@pub/f.xml", "pub")).toEqual({ kind: "feed_add", url: "https://x.test/@pub/f.xml", roomId: undefined });
+	});
+
+	it("answers help with what the configuration allows", () => {
+		expect(parseCommand("@pub help", "pub")).toEqual({ kind: "help" });
+		const full = helpText({ botId: "pub", publishEmoji: "📣", linkEmoji: "🔗", confirmEmoji: "✅", publishRoles: ["admin", "mod"], commandRoles: ["admin", "mod"], feedUrl: "https://feed.test/feed.xml", itemLinks: true, announceRoom: "news", publishesHere: true });
+		expect(full).toContain("RSS feed: https://feed.test/feed.xml");
+		expect(full).toContain("**Publishing** (people with the role `admin` or `mod`):");
+		expect(full).toContain("and a link back to it");
+		expect(full).not.toContain("can't be published");
+		expect(full).toContain("React 🔗");
+		expect(full).toContain("in #news.");
+		expect(full).toContain("`@pub help`");
+		const bare = helpText({ botId: "pub", publishEmoji: "📣", confirmEmoji: "✅", publishRoles: [], commandRoles: ["admin"], itemLinks: false, publishesHere: false });
+		expect(bare).not.toContain("🔗");
+		expect(bare).not.toContain("http");
+		expect(bare).not.toContain("I also post");
+		expect(bare).toContain("**Publishing** (anyone):");
+		expect(bare).toContain("(people with the role `admin` can add and remove)");
+		expect(bare).toContain("Messages in this room can't be published.");
+		expect(bare).not.toContain("link back");
 	});
 });
 
