@@ -56,7 +56,9 @@ The feed's title, description, and image come from the server (its `title`, `des
 - A role list (`PUBLISH_ROLES`, `COMMAND_ROLES`) lets in the holders of any one of its roles, or
   anyone when it lists none, and keeps out the holders of each `!role`. `guest` also matches a
   guest's `user_id` (`guest_<n>`), since servers give guests no role, so `!guest,!bot` is anyone
-  but guests and bots. Bots are kept out whatever the list says. The bot reads a person's roles only where the list needs them: `!guest` alone doesn't.
+  but guests and bots. A bot whose roles the bot knows is kept out whatever the list says;
+  `!bot` makes sure, by reading the roles of each person who reacts. The bot reads roles only
+  where the list needs them: `!guest` alone doesn't.
 - `PUBLISH_EMOJI` (📣) publishes the full post. `LINK_EMOJI` (🔗) publishes only the first link
   in the message, with the preview that the server fetched for it. A message without a link is
   not published that way. While anyone's reactions hold 📣, the item is the full post; once
