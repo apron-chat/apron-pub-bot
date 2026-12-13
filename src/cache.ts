@@ -44,9 +44,13 @@ export async function edgeCached(request: Request, origin: (request: Request) =>
 	const headers = new Headers(fresh.headers);
 	headers.set("Cache-Control", `public, max-age=${options.seconds}`);
 	const response = new Response(fresh.body, { status: 200, headers });
-	options.waitUntil(options.cache.put(key, response.clone()));
-	const etag = response.headers.get("etag");
+	const etag = headers.get("etag");
 	const inm = request.headers.get("if-none-match");
-	if (etag && inm?.split(",").some((tag) => tag.trim().replace(/^W\//, "") === etag)) return new Response(null, { status: 304, headers });
+	if (etag && inm?.split(",").some((tag) => tag.trim().replace(/^W\//, "") === etag)) {
+		// The reader has it: store the body without a second copy that nobody reads.
+		options.waitUntil(options.cache.put(key, response));
+		return new Response(null, { status: 304, headers });
+	}
+	options.waitUntil(options.cache.put(key, response.clone()));
 	return response;
 }

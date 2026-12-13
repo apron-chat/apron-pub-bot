@@ -72,9 +72,9 @@ const IMAGE_FILE = /\.(png|jpe?g|gif|webp|avif|svg)$/i;
  */
 export function embedImage(embed: Embed): { url: string; alt?: string } | undefined {
 	const url = safeUrl(embed.url);
-	const alt = embed.og?.image?.alt ?? embed.title;
+	const alt = embed.og?.image?.alt;
 	// Upload URLs are opaque (§4.8.2): the file name in its title says what it is.
-	if (embed.kind === "upload" && url && (IMAGE_FILE.test(embed.title ?? "") || IMAGE_FILE.test(new URL(url).pathname))) return { url, alt };
+	if (embed.kind === "upload" && url && (IMAGE_FILE.test(embed.title ?? "") || IMAGE_FILE.test(new URL(url).pathname))) return { url, alt: alt ?? embed.title };
 	const preview = safeUrl(embed.og?.image?.url);
 	return preview ? { url: preview, alt } : undefined;
 }
