@@ -57,6 +57,9 @@ FEED_MAX_ITEMS = "50"
 # "public", or "private" with the FEED_KEYS secret (name=key pairs).
 FEED_ACCESS = "public"
 ITEM_LINKS = "true"
+# Seconds that Cloudflare's cache keeps the public feed and page, so repeat requests skip the
+# bot; it may serve the old feed for that long after a change. 0: off. Custom domains only.
+CACHE_SECONDS = "120"
 
 # Feeds to post, as JSON: [{"url": "https://example.com/feed.xml", "room_id": "general"}]
 FEEDS = ""

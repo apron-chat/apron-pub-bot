@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { formatEntry, PublicistBot } from "../src/bot.ts";
+import { formatEntry, PublicistBot, webUrl } from "../src/bot.ts";
 import type { Env } from "../src/config.ts";
 import { parseFeed } from "../src/rss/parse.ts";
 import { Store } from "../src/store.ts";
@@ -554,6 +554,54 @@ describe("archive", () => {
 		}
 		expect(pages).toEqual([["Item 5", "Item 4"], ["Item 3", "Item 2"], ["Item 1"]]);
 		expect((await feedXml(bot, "https://bot.test/archive.xml?before=nope&key=abcdefghijklmnop1234")).status).toBe(400);
+	});
+});
+
+describe("landing page", () => {
+	const save = (store: Store, n: number, text: string, embeds = "[]", full = true) =>
+		store.saveItem({ message_id: String(1_700_000_000_000 + n), room_id: "general", author_id: "bob", author_name: "Bob", text, format: "markdown", embeds, publishers: ["alice"], full_publishers: full ? ["alice"] : [], published_at: n * 1000, updated_at: n * 1000 });
+
+	it("explains the feed, links the server, and shows the feed's items with paging", async () => {
+		const { bot, store } = await setup({ FEED_MAX_ITEMS: "2" });
+		save(store, 1, "Oldest **post**");
+		save(store, 2, "Look https://site.test/a", JSON.stringify([{ url: "https://site.test/a", og: { title: "Site A", description: "About A" } }]), false);
+		save(store, 3, "Hello <script>alert(1)</script> [x](javascript:alert(1))");
+		const response = bot.serveIndex(new Request("https://pub.example/"));
+		expect(response.headers.get("content-security-policy")).toContain("default-src 'none'");
+		const page = await response.text();
+		expect(page).toContain(`href="${webUrl(testConfig().server)}"`);
+		expect(page).toContain("Feed of selectively published posts and links from <a href=\"https://chat.test/\">chat.test</a>");
+		expect(page).toContain('<link rel="alternate" type="application/rss+xml" title="Test Chat" href="https://bot.test/feed.xml">');
+		expect(page).toContain(">Site A</a></h2>");
+		expect(page).toContain("About A");
+		expect(page).not.toContain("<script>alert");
+		expect(page).not.toContain('href="javascript:');
+		expect(page).not.toContain("Oldest");
+		const older = /href="([^"]+)">Older/.exec(page)?.[1].replaceAll("&amp;", "&");
+		expect(older).toBe("https://bot.test/?before=2000-1700000000002");
+		const second = await bot.serveIndex(new Request(older!)).text();
+		expect(second).toContain("Oldest <strong>post</strong>");
+		expect(second).toContain("← Newest");
+		expect(second).not.toContain("Older →");
+		expect(bot.serveIndex(new Request("https://pub.example/?before=nope")).status).toBe(400);
+	});
+
+	it("shows a private feed's items only with a key", async () => {
+		const { bot, store } = await setup({ FEED_ACCESS: "private", FEED_KEYS: "ada=abcdefghijklmnop1234" });
+		save(store, 1, "Secret post");
+		const locked = bot.serveIndex(new Request("https://pub.example/"));
+		expect(locked.headers.get("x-robots-tag")).toContain("noindex");
+		const lockedPage = await locked.text();
+		expect(lockedPage).toContain("This feed is private");
+		expect(lockedPage).not.toContain("Secret post");
+		expect(lockedPage).not.toContain("feed.xml");
+		expect(await bot.serveIndex(new Request("https://pub.example/?key=abcdefghijklmnop1234")).text()).toContain("Secret post");
+	});
+
+	it("turns a wss server address into its web address", () => {
+		expect(webUrl("wss://server.apron.chat/")).toBe("https://server.apron.chat/");
+		expect(webUrl("ws://127.0.0.1:8080/ws")).toBe("http://127.0.0.1:8080/");
+		expect(webUrl("not a url")).toBeUndefined();
 	});
 });
 

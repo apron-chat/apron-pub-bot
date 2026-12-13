@@ -4,13 +4,15 @@
  *
  * - `POST /apron`: the Apron server's webhook calls.
  * - `GET /feed.xml`: the published feed (also `/rss.xml` and `/feed`).
+ *   These and `/` go through the edge cache (CACHE_SECONDS) when public.
  * - `GET /archive.xml?before=…`: older pages of it, back to the first item.
- * - `GET /`: a small page that links to the feed.
+ * - `GET /`: a page that says what the feed is and shows its items (`?before=` pages back).
  * - cron: register, catch up, and poll the followed feeds.
  */
 
 import { DurableObject } from "cloudflare:workers";
 import { PublicistBot as Bot } from "./bot.ts";
+import { edgeCached } from "./cache.ts";
 import { loadConfig, type Env } from "./config.ts";
 import { Store } from "./store.ts";
 
@@ -45,10 +47,19 @@ function stub(env: Env): DurableObjectStub<PublicistBot> {
 }
 
 export default {
-	async fetch(request, env): Promise<Response> {
+	async fetch(request, env, ctx): Promise<Response> {
 		const path = new URL(request.url).pathname;
 		if (path === "/healthz") return new Response("ok");
-		if (path === "/apron" || path === "/" || FEED_PATHS.has(path)) return stub(env).fetch(request);
+		if (path === "/apron") return stub(env).fetch(request);
+		if (path === "/" || FEED_PATHS.has(path)) {
+			const config = loadConfig(env);
+			return edgeCached(request, (target) => stub(env).fetch(target), {
+				cache: caches.default,
+				seconds: config.cacheSeconds,
+				isPublic: config.feedAccess === "public",
+				waitUntil: (promise) => ctx.waitUntil(promise),
+			});
+		}
 		return new Response("Not found", { status: 404 });
 	},
 

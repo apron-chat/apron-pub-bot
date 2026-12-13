@@ -4,7 +4,7 @@ import { helpText, parseCommand } from "../src/commands.ts";
 import { serverAddress } from "../src/config.ts";
 import { parseFeed } from "../src/rss/parse.ts";
 import { nextPoll, pollFeed, type PollState } from "../src/rss/poll.ts";
-import { bodyHtml } from "../src/rss/render.ts";
+import { bodyHtml, itemView } from "../src/rss/render.ts";
 import { redactUrl } from "../src/text.ts";
 import { fakeFetch } from "./helpers.ts";
 
@@ -159,5 +159,29 @@ describe("text", () => {
 	it("formats entries from another Publicist Bot as quotes", () => {
 		const text = formatEntry({ key: "k", link: "https://l.test/", apron: { author_name: "Ada", room_title: "Ideas", text: "Line *one*\nLine two", format: "markdown" } }, "Their feed", "https://them.test/");
 		expect(text).toBe("**Ada** in *Ideas*, via [Their feed](https://them.test/) ([original post](https://l.test/)):\n> Line *one*\n> Line two");
+	});
+});
+
+describe("embeds in a full post", () => {
+	it("shows uploaded images and link previews, each linked", () => {
+		const embeds = [
+			{ kind: "upload", title: "before.png", url: "https://chat.test/f/Zr8Tq1", og: { title: "before.png", image: { url: "https://chat.test/f/Zr8Tq1/thumb", alt: "Dashboard before the fix" } } },
+			{ kind: "upload", title: "report.pdf", url: "https://chat.test/f/Pd9", og: { title: "report.pdf", image: { url: "https://chat.test/f/Pd9/thumb" } } },
+			{ kind: "link", url: "https://site.test/a", og: { title: "Site A", description: "About A", image: { url: "https://site.test/a.jpg" } } },
+			{ kind: "upload", title: "pending.png" },
+		];
+		const view = itemView({ server: "wss://chat.test/ws", itemLinks: true }, { message_id: "1700000000000", room_id: "general", author_id: "bob", author_name: "Bob", text: "Before the fix:", format: "plain", embeds: JSON.stringify(embeds), publishers: ["alice"], full_publishers: ["alice"], published_at: 1, updated_at: 1 }, { title: "General" });
+		// The uploaded image itself, full size, linked to the file, with no extra file-name link.
+		expect(view.html).toContain('<a href="https://chat.test/f/Zr8Tq1"><img src="https://chat.test/f/Zr8Tq1" alt="Dashboard before the fix"></a>');
+		expect(view.html).not.toContain(">before.png</a>");
+		// A file that is not an image: its preview, and its name as a link.
+		expect(view.html).toContain('<img src="https://chat.test/f/Pd9/thumb"');
+		expect(view.html).toContain('<a href="https://chat.test/f/Pd9">report.pdf</a>');
+		// A link: its preview image, title and description.
+		expect(view.html).toContain('<img src="https://site.test/a.jpg"');
+		expect(view.html).toContain('<a href="https://site.test/a">Site A</a><br>About A');
+		expect(view.html).not.toContain("pending.png");
+		// The feed's thumbnail (Media RSS) is the first picture.
+		expect(view.image).toEqual({ url: "https://chat.test/f/Zr8Tq1", alt: "Dashboard before the fix" });
 	});
 });

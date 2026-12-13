@@ -69,7 +69,9 @@ The feed's title, description, and image come from the server (its `title`, `des
 ### The feed
 
 `GET /feed.xml` serves RSS 2.0 with the newest `FEED_MAX_ITEMS` messages, with `ETag` and
-`Last-Modified` for conditional requests. `GET /` is a small page that links to it. The bot
+`Last-Modified` for conditional requests. `GET /` is a page that says what the feed is, links
+to the chat server (its `APRON_SERVER` address, with https), and shows the feed's items as feed
+readers do, with `?before=` for older pages. The bot
 keeps every published message, however many the feed shows; only unpublishing, or deleting the
 message, removes one. The feed links to older pages
 ([RFC 5005](https://www.rfc-editor.org/rfc/rfc5005#section-3) paged feed, `<atom:link rel="next">`),
@@ -77,11 +79,13 @@ message, removes one. The feed links to older pages
 key in the query carries on to the next page.
 
 A full post's item has the message as HTML (Markdown rendered, raw HTML shown as text), with a
-title from its first line, and links to the message. A shared link's item has the link's
+title from its first line, and links to the message. Its embeds follow the text: an uploaded
+image itself (an `upload` embed whose file name is an image's), and for other embeds their
+preview image, title and description. A shared link's item has the link's
 preview (title, description) and links to it, and not the message's text. Both end with a line
 such as "Posted by Ada in General, Dec 11, 2026, 21:45 UTC · Original post", where "Original post"
 links to the message on link.apron.chat, and carry the preview image as Media RSS
-(`media:content`, `media:thumbnail`), which feed readers show as a thumbnail. Each item carries elements of the namespace `https://apron.chat/ns/rss/1`,
+(`media:content`, `media:thumbnail`), which feed readers show as a thumbnail: for a full post, its first picture, an uploaded image itself. Each item carries elements of the namespace `https://apron.chat/ns/rss/1`,
 and `apron:text` only for a full post:
 
 ```xml
@@ -111,7 +115,8 @@ removed. Readers send the key either way:
   key out of server logs.
 
 A private feed answers with `Cache-Control: private`, `X-Robots-Tag: noindex`, and
-`Referrer-Policy: no-referrer`, and the page at `/` does not link to it. The bot never says
+`Referrer-Policy: no-referrer`, and the page at `/` does not link to it, and shows the items
+only with a key (`/?key=<key>`). The bot never says
 a key in chat.
 
 When the bot follows a private feed, give it the credentials in the URL, such as
@@ -207,6 +212,7 @@ For a custom emoji, add it to the server first (with `ext:emoji`, such as
 | `FEED_ACCESS` | `public` | `public`, or `private` with `FEED_KEYS` |
 | `FEED_KEYS` | | Secret: `name=key` pairs; keys of at least 16 characters from `A-Za-z0-9_-` |
 | `ITEM_LINKS` | `true` | Link items to the message, with the server's address |
+| `CACHE_SECONDS` | `120` | Seconds (at most 3600) that Cloudflare's cache keeps the public feed, archive pages and `/` (custom domains only), so repeat requests skip the bot. Browsers may keep a copy as long again, so a change can take up to twice that to show. `0`: off. Requests with a key or Basic credentials are never cached |
 | `FEEDS` | | JSON list of feeds from configuration: `[{"url": "…", "room_id": "…"}]` |
 | `POLL_MIN_MINUTES` | `60` | Shortest time between fetches of one feed (at least 15) |
 | `POLL_MAX_MINUTES` | `1440` | Longest backoff |
