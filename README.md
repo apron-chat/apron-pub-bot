@@ -47,8 +47,8 @@ and set `PUBLISH_PRIVATE`. Without `all_public_rooms`, the bot sees reactions in
 that it has not joined when it reads the thread, on its parent's turn: with 10 public rooms,
 within 50 minutes.
 
-The feed's title, description, and image come from the server (its `title`, `description`, and
-`avatar`), unless `FEED_TITLE` or `FEED_DESCRIPTION` is set.
+The feed's title (`<server title> - Published Feed`), description, and image come from the
+server (its `title`, `description`, and `avatar`), unless `FEED_TITLE` or `FEED_DESCRIPTION` is set.
 
 ### Publishing
 
@@ -114,6 +114,10 @@ key in the query carries on to the next page. With `FEED_ARCHIVE_MAX_ITEMS`, the
 that many items, and deletes the oldest past it; their messages keep the bot's reaction and
 announcement.
 
+The page carries what a blog's does: the server's avatar (from its `server` frame) as its icon,
+also at `GET /favicon.ico` for readers that ask there, a canonical URL, and Open Graph and
+Twitter card tags, so a link to it previews with the feed's title, description and icon.
+
 A full post's item has the message as HTML (Markdown rendered, raw HTML shown as text), with a
 title from its first line, and links to the message. Its embeds follow the text: an uploaded
 image itself (an `upload` embed whose file name is an image's), and for other embeds their
@@ -159,7 +163,7 @@ removed. Readers send the key either way:
 
 A private feed answers with `Cache-Control: private`, `X-Robots-Tag: noindex`, and
 `Referrer-Policy: no-referrer`, and the page at `/` does not link to it, and shows the items
-only with a key (`/?key=<key>`). The bot never says
+only with a key (`/?key=<key>`). Its `/robots.txt` disallows everything. The bot never says
 a key in chat.
 
 When the bot follows a private feed, give it the credentials in the URL, such as
@@ -253,8 +257,8 @@ For a custom emoji, add it to the server first (with `ext:emoji`, such as
 | `PUBLISH_PRIVATE` | `false` | Allow publishing from private rooms |
 | `PUBLISH_ROLES` | anyone | A role list (above) of who may publish, such as `admin,mod` or `!guest,!bot`. The bot ignores everyone else's publish reactions |
 | `COMMAND_ROLES` | `admin,mod` | A role list of who may add and remove feeds; `!bot` lets in anyone |
-| `FEED_TITLE` | the server's title | The feed's title; without one from the server either, its host |
-| `FEED_DESCRIPTION` | the server's description | The feed's description; without one from the server either, `Messages picked for publishing on <title>` |
+| `FEED_TITLE` | `<server title> - Published Feed` | The feed's title; without a title from the server, its host stands in |
+| `FEED_DESCRIPTION` | the server's description | The feed's description; without one from the server either, `Messages picked for publishing on <server title>` |
 | `FEED_MAX_ITEMS` | `50` | Items in the feed, and in each archive page |
 | `FEED_ARCHIVE_MAX_ITEMS` | all | Items kept at most; the oldest past it are deleted |
 | `FEED_ACCESS` | `public` | `public`, or `private` with `FEED_KEYS` |

@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { formatEntry, PublicistBot, webUrl } from "../src/bot.ts";
+import { robotsTxt } from "../src/page.ts";
 import type { Env } from "../src/config.ts";
 import { parseFeed } from "../src/rss/parse.ts";
 import { Store } from "../src/store.ts";
@@ -252,10 +253,10 @@ describe("LINK_EMOJI", () => {
 		const original = `https://link.apron.chat/#server=wss://chat.test/ws&room=general&message=${message.message_id}`;
 		expect(xml).toContain(`Shared by Bob in General, Nov 14, 2023, 22:13 UTC · &lt;a href=&quot;${original.replaceAll("&", "&amp;amp;")}&quot;&gt;Original post&lt;/a&gt;`);
 		expect(xml).toContain('<media:content url="https://garden.test/img.png" medium="image"><media:description type="plain">A garden</media:description></media:content>');
-		const line = `**[Garden post](https://garden.test/post)**\nHow to grow\n— [Test Chat](https://bot.test/feed.xml), shared by Bob in *General* · [original post](${original})`;
+		const line = `**[Garden post](https://garden.test/post)**\nHow to grow\n— [Test Chat - Published Feed](https://bot.test/feed.xml), shared by Bob in *General* · [original post](${original})`;
 		expect(announced(apron).map((post) => post.body?.text)).toEqual([line]);
 		// Another bot that follows the feed reposts the link, not the post, as the announcement reads.
-		expect(formatEntry((await parseFeed(xml)).entries[0], "Test Chat", "https://bot.test/feed.xml")).toBe(line);
+		expect(formatEntry((await parseFeed(xml)).entries[0], "Test Chat - Published Feed", "https://bot.test/feed.xml")).toBe(line);
 
 		// 📣 as well: the full post, in the feed and the announcement.
 		apron.react("alice", message.message_id!, ["🔗", "📣"]);
@@ -361,7 +362,7 @@ describe("ANNOUNCE_ROOM", () => {
 		await bot.tick();
 		expect(announcements(apron)).toHaveLength(1);
 		const [posted] = announcements(apron);
-		expect(posted.body?.text).toBe(`**Bob** in *General*, via [Test Chat](https://bot.test/feed.xml) ([original post](https://link.apron.chat/#server=wss://chat.test/ws&room=general&message=${message.message_id})):\n> Big *news*`);
+		expect(posted.body?.text).toBe(`**Bob** in *General*, via [Test Chat - Published Feed](https://bot.test/feed.xml) ([original post](https://link.apron.chat/#server=wss://chat.test/ws&room=general&message=${message.message_id})):\n> Big *news*`);
 		expect(apron.rooms.get("news")!.members.has("pub")).toBe(false);
 
 		apron.edit(message.message_id!, { body: { text: "Bigger *news*", format: "markdown" } });
@@ -513,13 +514,13 @@ describe("recovery", () => {
 });
 
 describe("feed title", () => {
-	it("is the server's title unless FEED_TITLE is set, and the host without either", async () => {
+	it("is '<server title> - Published Feed' unless FEED_TITLE is set, with the host for a server without a title", async () => {
 		const { apron, bot } = await setup();
-		expect(await (await feedXml(bot)).text()).toContain("<title>Test Chat</title>");
+		expect(await (await feedXml(bot)).text()).toContain("<title>Test Chat - Published Feed</title>");
 		expect(await (await feedXml(bot)).text()).toContain("<description>Messages picked for publishing on Test Chat</description>");
 		apron.title = undefined;
 		await bot.tick();
-		expect(await (await feedXml(bot)).text()).toContain("<title>chat.test</title>");
+		expect(await (await feedXml(bot)).text()).toContain("<title>chat.test - Published Feed</title>");
 		const { bot: named } = await setup({ FEED_TITLE: "Our picks" });
 		expect(await (await feedXml(named)).text()).toContain("<title>Our picks</title>");
 	});
@@ -531,7 +532,7 @@ describe("feed title", () => {
 		await bot.tick();
 		const xml = await (await feedXml(bot)).text();
 		expect(xml).toContain("<description>Talk about gardens &amp; seeds</description>");
-		expect(xml).toContain("<image><url>https://chat.test/icon.png</url><title>Test Chat</title><link>https://bot.test/</link></image>");
+		expect(xml).toContain("<image><url>https://chat.test/icon.png</url><title>Test Chat - Published Feed</title><link>https://bot.test/</link></image>");
 		// Only https images; FEED_DESCRIPTION wins.
 		apron.avatar = "data:image/png;base64,AAAA";
 		await bot.tick();
@@ -573,7 +574,7 @@ describe("landing page", () => {
 		const page = await response.text();
 		expect(page).toContain(`href="${webUrl(testConfig().server)}"`);
 		expect(page).toContain("Feed of selectively published posts and links from <a href=\"https://chat.test/\">chat.test</a>");
-		expect(page).toContain('<link rel="alternate" type="application/rss+xml" title="Test Chat" href="https://bot.test/feed.xml">');
+		expect(page).toContain('<link rel="alternate" type="application/rss+xml" title="Test Chat - Published Feed" href="https://bot.test/feed.xml">');
 		expect(page).toContain("<b>Site A</b>");
 		// Each card: author name and handle, room, kind; initials without an avatar, the avatar with one.
 		expect(page).toContain('<span class="name">Bob</span><span class="handle">@bob</span>');
@@ -640,6 +641,46 @@ describe("landing page", () => {
 		expect(lockedPage).not.toContain("Secret post");
 		expect(lockedPage).not.toContain("feed.xml");
 		expect(await bot.serveIndex(new Request("https://pub.example/?key=abcdefghijklmnop1234")).text()).toContain("Secret post");
+	});
+
+	it("carries the server's icon, a canonical URL and link-preview tags", async () => {
+		const { bot, store } = await setup({ FEED_MAX_ITEMS: "2" });
+		store.set("server_avatar", "https://chat.test/icon.png");
+		save(store, 1, "Oldest");
+		save(store, 2, "Middle");
+		save(store, 3, "Newest");
+		const page = await bot.serveIndex(new Request("https://pub.example/")).text();
+		expect(page).toContain('<link rel="icon" href="https://chat.test/icon.png">');
+		expect(page).toContain('<link rel="canonical" href="https://bot.test/">');
+		expect(page).toContain('<meta property="og:type" content="website">');
+		expect(page).toContain('<meta property="og:title" content="Test Chat - Published Feed">');
+		expect(page).toContain('<meta property="og:site_name" content="Test Chat">');
+		expect(page).toContain('<meta property="og:url" content="https://bot.test/">');
+		expect(page).toContain('<meta property="og:image" content="https://chat.test/icon.png">');
+		expect(page).toContain('<meta name="twitter:card" content="summary">');
+		// Each card can be linked to on the page, as its guid says, and says when it was posted.
+		expect(page).toContain('<article class="card" id="1700000000003">');
+		expect(page).toContain('<time datetime="2023-11-14T22:13:20.003Z">');
+		// An older page is its own canonical URL, without the key.
+		const older = await bot.serveIndex(new Request("https://pub.example/?before=2000-1700000000002")).text();
+		expect(older).toContain('<link rel="canonical" href="https://bot.test/?before=2000-1700000000002">');
+
+		// The icon for readers that ask for /favicon.ico.
+		const icon = bot.serveFavicon();
+		expect(icon.status).toBe(302);
+		expect(icon.headers.get("location")).toBe("https://chat.test/icon.png");
+		store.set("server_avatar", undefined);
+		expect(bot.serveFavicon().status).toBe(404);
+		const plain = await bot.serveIndex(new Request("https://pub.example/")).text();
+		expect(plain).not.toContain('rel="icon"');
+		expect(plain).not.toContain("og:image");
+	});
+
+	it("closes a private feed to crawlers with robots.txt", async () => {
+		const closed = robotsTxt(false);
+		expect(closed.status).toBe(200);
+		expect(await closed.text()).toBe("User-agent: *\nDisallow: /\n");
+		expect(robotsTxt(true).status).toBe(404);
 	});
 
 	it("turns a wss server address into its web address", () => {
@@ -881,7 +922,7 @@ describe("consent", () => {
 		apron.react("alice", theirs.message_id!, ["📣"]);
 		await bot.tick();
 		expect(store.item(theirs.message_id!)).toBeUndefined();
-		expect(promptOf(apron, theirs.message_id!)?.body?.text).toContain("to Test Chat by @alice");
+		expect(promptOf(apron, theirs.message_id!)?.body?.text).toContain("to Test Chat - Published Feed by @alice");
 		apron.react("bob", theirs.message_id!, ["📣"]);
 		await bot.tick();
 		expect(store.item(theirs.message_id!)?.publishers).toEqual(["alice", "bob"]);
@@ -1040,6 +1081,10 @@ describe("what the feed shows of rooms and posts", () => {
 		expect(archive).toContain("Older, anonymous");
 		expect(archive).not.toContain(older.message_id!);
 		const publicId = store.item(older.message_id!)!.public_id!;
+		// The page names the anonymous card by its public id too.
+		const olderPage = await bot.serveIndex(new Request(`https://bot.test/?before=${store.item(newer.message_id!)!.published_at}-${newer.message_id}`)).text();
+		expect(olderPage).toContain(`<article class="card" id="a-${publicId}">`);
+		expect(olderPage).not.toContain(older.message_id!);
 		const after = await feedXml(bot, `https://bot.test/archive.xml?before=${store.item(older.message_id!)!.published_at}-a-${publicId}`);
 		expect(after.status).toBe(200);
 		expect(await after.text()).not.toContain("<item>");

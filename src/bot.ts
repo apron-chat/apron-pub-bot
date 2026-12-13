@@ -28,7 +28,7 @@ import { DEFAULT_BOT_NAME, isPublicOrigin, type Config } from "./config.ts";
 import { feedRequest, pollFeed, type PollOutcome } from "./rss/poll.ts";
 import { ANONYMOUS_NAME, bodyHtml, isFullItem, messageLink, publicKey, renderFeed, sharedLink, type FeedMeta } from "./rss/render.ts";
 import type { FeedEntry } from "./rss/parse.ts";
-import { renderPage } from "./page.ts";
+import { renderPage, type PageOptions } from "./page.ts";
 import { Session } from "./session.ts";
 import type { Answer, FeedRow, Item, Proposal, Store } from "./store.ts";
 import { escapeHtml, escapeMarkdown, htmlToText, redactUrl, safeUrl, shortHash, truncate } from "./text.ts";
@@ -236,9 +236,13 @@ export class PublicistBot {
 		this.log(`public URL is ${origin}, from the first visit; set PUBLIC_URL to change it`);
 	}
 
-	/** FEED_TITLE, else the server's title, else its host. */
+	/** FEED_TITLE, else "<server> - Published Feed". */
 	feedTitle(): string {
-		if (this.config.feedTitle) return this.config.feedTitle;
+		return this.config.feedTitle ?? `${this.serverName()} - Published Feed`;
+	}
+
+	/** The server's title, else its host. */
+	serverName(): string {
 		const title = this.store.get("server_title");
 		if (title) return title;
 		try {
@@ -248,12 +252,12 @@ export class PublicistBot {
 		}
 	}
 
-	/** FEED_DESCRIPTION, else the server's description as plain text, else a sentence with the feed's title. */
+	/** FEED_DESCRIPTION, else the server's description as plain text, else a sentence with the server's name. */
 	feedDescription(): string {
 		if (this.config.feedDescription) return this.config.feedDescription;
 		const described = this.store.get("server_description");
 		const text = described && truncate(htmlToText(bodyHtml(described, "markdown")), 500);
-		return text || `Messages picked for publishing on ${this.feedTitle()}`;
+		return text || `Messages picked for publishing on ${this.serverName()}`;
 	}
 
 	private saveKeys(server: ServerFrame): void {
@@ -1523,7 +1527,6 @@ export class PublicistBot {
 		const url = new URL(request.url);
 		const meta = this.feedMeta(url.origin);
 		const base = meta.link.replace(/\/$/, "");
-		const isPublic = this.config.feedAccess === "public";
 		// A private feed's items only with a key; the page itself says what the feed is.
 		const reader = this.feedReader(request);
 		const cursor = this.pageCursor(url);
@@ -1532,23 +1535,40 @@ export class PublicistBot {
 		const page = !reader ? [] : cursor ? this.store.itemsBefore(cursor.publishedAt, cursor.key, size + 1) : this.store.latestItems(size + 1);
 		const items = page.slice(0, size);
 		const key = url.searchParams.get("key");
-		const pageUrl = (before?: string) => {
+		const pageUrl = (before?: string, withKey = true) => {
 			const target = new URL(`${base}/`);
 			if (before !== undefined) target.searchParams.set("before", before);
-			if (key) target.searchParams.set("key", key);
+			if (key && withKey) target.searchParams.set("key", key);
 			return target.toString();
 		};
 		const last = items.at(-1);
-		const html = renderPage({
+		return this.pageResponse(request, {
 			meta,
 			items,
+			pageUrl: pageUrl(cursor ? url.searchParams.get("before")! : undefined, false),
+			olderUrl: page.length > size && last ? pageUrl(`${last.published_at}-${publicKey(last)}`) : undefined,
+			newestUrl: cursor ? pageUrl() : undefined,
+		});
+	}
+
+	/** The server's avatar, for readers and browsers that ask for `/favicon.ico` without reading the page. */
+	serveFavicon(): Response {
+		const image = this.store.get("server_avatar");
+		// An hour, so a new avatar shows within it; a 404, before the server's first frame, five minutes.
+		if (!image) return new Response("Not found", { status: 404, headers: { "Cache-Control": "public, max-age=300" } });
+		return new Response(null, { status: 302, headers: { Location: image, "Cache-Control": "public, max-age=3600" } });
+	}
+
+	private pageResponse(request: Request, options: Pick<PageOptions, "meta" | "items" | "pageUrl" | "olderUrl" | "newestUrl">): Response {
+		const isPublic = this.config.feedAccess === "public";
+		const base = options.meta.link.replace(/\/$/, "");
+		const html = renderPage({
+			...options,
 			rooms: (roomId) => this.store.room(roomId),
 			serverTitle: this.store.get("server_title"),
 			serverWebUrl: webUrl(this.config.server),
 			botName: this.store.getJson<User>("you")?.name || this.config.botName || DEFAULT_BOT_NAME,
 			feedUrl: isPublic ? `${base}/feed.xml` : undefined,
-			olderUrl: page.length > size && last ? pageUrl(`${last.published_at}-${publicKey(last)}`) : undefined,
-			newestUrl: cursor ? pageUrl() : undefined,
 		});
 		const headers: Record<string, string> = {
 			"Content-Type": "text/html; charset=utf-8",

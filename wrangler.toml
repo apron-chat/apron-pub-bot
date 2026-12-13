@@ -57,8 +57,8 @@ COMMAND_ROLES = "admin,mod"
 # the message is unpublished; empty: off. The bot needs no invitation to a public room.
 ANNOUNCE_ROOM = ""
 
-# Empty: the server's title and description, from its server frame.
-FEED_TITLE = ""
+# Unset or empty: "<server title> - Published Feed", and the server's description, from its server frame.
+# FEED_TITLE = "Our server - Published Feed"
 FEED_DESCRIPTION = ""
 FEED_MAX_ITEMS = "50"
 # Items kept at most, past which the oldest are deleted; empty: all.

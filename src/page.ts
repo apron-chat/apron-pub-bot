@@ -3,11 +3,14 @@
  * feed's items as cards that look like the Apron client's messages (avatar,
  * name, @handle, room). Rendered on the server, with no script: the items
  * are the same as in feed.xml.
+ *
+ * Like a blog's page, it carries the server's avatar as its icon, a
+ * canonical URL, and Open Graph and Twitter card tags for link previews.
  */
 
 import type { Embed } from "./apron.ts";
 import type { Item } from "./store.ts";
-import { ANONYMOUS_NAME, bodyHtml, embedImage, itemPlace, itemView, type FeedMeta, type RoomInfo } from "./rss/render.ts";
+import { ANONYMOUS_NAME, bodyHtml, embedImage, itemPlace, itemView, publicKey, type FeedMeta, type RoomInfo } from "./rss/render.ts";
 import { escapeHtml, safeUrl } from "./text.ts";
 
 export interface PageOptions {
@@ -25,6 +28,8 @@ export interface PageOptions {
 	olderUrl?: string;
 	/** On an older page: back to the newest items. */
 	newestUrl?: string;
+	/** This page's address, without a key: its canonical URL and og:url. */
+	pageUrl: string;
 }
 
 // Apron's design tokens (apron-web), light and dark, and the client's message parts: round 40px avatars, name, @handle.
@@ -73,6 +78,18 @@ nav{display:flex;justify-content:space-between;margin-top:1rem}
 footer{margin-top:2.5rem;text-align:center;color:var(--ink-muted);font-size:13px}
 `;
 
+// The page's background (--bg-000), for the browser's own bar.
+const THEME = `<meta name="theme-color" content="#ebe8e3" media="(prefers-color-scheme: light)"><meta name="theme-color" content="#10101a" media="(prefers-color-scheme: dark)">`;
+
+/**
+ * `/robots.txt`: a private feed's pages, already marked noindex, are also
+ * closed to crawlers as a whole. A public feed has none, so everything is open.
+ */
+export function robotsTxt(isPublic: boolean): Response {
+	if (isPublic) return new Response("Not found", { status: 404, headers: { "Cache-Control": "public, max-age=3600" } });
+	return new Response("User-agent: *\nDisallow: /\n", { headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "public, max-age=3600" } });
+}
+
 /** Up to two initials of a name, for an author without an avatar. */
 function initials(name: string): string {
 	const words = name.replace(/[^\p{L}\p{M}\p{N}\s]/gu, " ").trim().split(/\s+/).filter(Boolean);
@@ -112,6 +129,12 @@ function embedsHtml(embeds: readonly Embed[]): string {
 		.join("");
 }
 
+/** A time in epoch milliseconds, for `<time datetime>`. */
+function isoTime(ms: number): string | undefined {
+	const date = new Date(ms);
+	return Number.isNaN(date.getTime()) ? undefined : date.toISOString();
+}
+
 function card(meta: FeedMeta, item: Item, room: RoomInfo | undefined): string {
 	const view = itemView(meta, item, room);
 	// An empty name shows as the user_id (§3.3.1); an anonymous item shows neither, nor the avatar.
@@ -127,17 +150,49 @@ function card(meta: FeedMeta, item: Item, room: RoomInfo | undefined): string {
 	// A shared link: only its preview, never the message's text.
 	else if (view.shared) content = ogCard(view.shared.url, view.shared.title, view.shared.description, view.shared.image ? { url: view.shared.image, alt: view.shared.alt } : undefined);
 	else content = `<p class="text">The link is gone from this message.</p>`;
-	return `<article class="card">
-<div class="top">${face}<div class="who"><span class="name">${escapeHtml(name)}</span>${handle}</div><div class="meta">${place.room ? `<span class="chip"># ${escapeHtml(place.room)}</span>` : ""}<span class="time">${escapeHtml(place.time)}</span></div></div>
+	// Its guid's key as its id, so the guid points at it on the page; for an anonymous item, the time it was published.
+	const iso = isoTime(item.anonymous ? item.published_at : Number(item.message_id));
+	const time = iso ? `<time datetime="${iso}">${escapeHtml(place.time)}</time>` : escapeHtml(place.time);
+	return `<article class="card" id="${escapeHtml(publicKey(item))}">
+<div class="top">${face}<div class="who"><span class="name">${escapeHtml(name)}</span>${handle}</div><div class="meta">${place.room ? `<span class="chip"># ${escapeHtml(place.room)}</span>` : ""}<span class="time">${time}</span></div></div>
 ${content}
 <div class="bot"><span>${view.full ? "📣 Post" : "🔗 Shared link"}</span>${view.permalink ? `<a href="${escapeHtml(view.permalink)}">${view.serverOnly ? "Open the server ↗" : "Open in Apron ↗"}</a>` : ""}</div>
 </article>`;
 }
 
+/** The tags that say how a link to the page previews (Open Graph, Twitter), and the page's icon. */
+function headTags(options: PageOptions): string {
+	const { meta } = options;
+	const tag = (property: string, content: string | undefined) => (content ? `<meta property="${property}" content="${escapeHtml(content)}">` : "");
+	const named = (name: string, content: string | undefined) => (content ? `<meta name="${name}" content="${escapeHtml(content)}">` : "");
+	return [
+		`<meta name="description" content="${escapeHtml(meta.description)}">`,
+		`<link rel="canonical" href="${escapeHtml(options.pageUrl)}">`,
+		// The server's avatar: the tab's icon, and the one a phone keeps for the page.
+		meta.image ? `<link rel="icon" href="${escapeHtml(meta.image)}"><link rel="apple-touch-icon" href="${escapeHtml(meta.image)}">` : "",
+		THEME,
+		tag("og:type", "website"),
+		// The server, so a preview does not say the title twice.
+		tag("og:site_name", options.serverTitle ?? (options.serverWebUrl ? new URL(options.serverWebUrl).host : meta.title)),
+		tag("og:title", meta.title),
+		tag("og:description", meta.description),
+		tag("og:url", options.pageUrl),
+		tag("og:image", meta.image),
+		// The icon is square and small: the small card, beside the text.
+		named("twitter:card", "summary"),
+		named("twitter:title", meta.title),
+		named("twitter:description", meta.description),
+		named("twitter:image", meta.image),
+		named("generator", meta.generator),
+	]
+		.filter(Boolean)
+		.join("\n");
+}
+
 export function renderPage(options: PageOptions): string {
 	const { meta } = options;
 	const title = escapeHtml(meta.title);
-	// The server by its address, which says where to go; its name is the page's title already, unless FEED_TITLE replaced it.
+	// The server by its address, which says where to go; its name is in the page's title already, unless FEED_TITLE replaced it.
 	const host = options.serverWebUrl ? new URL(options.serverWebUrl).host : undefined;
 	const server = host ?? options.serverTitle ?? meta.title;
 	const serverLink = options.serverWebUrl ? `<a href="${escapeHtml(options.serverWebUrl)}">${escapeHtml(server)}</a>` : escapeHtml(server);
@@ -148,7 +203,7 @@ export function renderPage(options: PageOptions): string {
 	return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${title}</title>
-<meta name="description" content="${escapeHtml(meta.description)}">
+${headTags(options)}
 ${options.feedUrl ? `<link rel="alternate" type="application/rss+xml" title="${title}" href="${escapeHtml(options.feedUrl)}">` : `<meta name="robots" content="noindex">`}
 <style>${STYLE}</style>
 </head><body><div class="wrap">

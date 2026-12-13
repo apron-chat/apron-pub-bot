@@ -45,8 +45,9 @@ PUBLISH_ROLES = "admin,mod"
 COMMAND_ROLES = "admin,mod"
 # ANNOUNCE_ROOM (a room_id where the bot posts each message as it publishes it) is set in the
 # Cloudflare dashboard, which keep_vars leaves in place on each deploy.
-# Empty: the server's title, and "Messages picked for publishing on <title>".
-FEED_TITLE = "Apron Chat Published Feed"
+# Unset: "<server title> - Published Feed" ("Apron Demo - Published Feed"). keep_vars keeps a
+# value set before, so delete FEED_TITLE in the dashboard too when unsetting it here.
+# FEED_TITLE = "Apron Demo - Published Feed"
 FEED_DESCRIPTION = "Feed of selectively published posts and links from server.apron.chat"
 FEED_MAX_ITEMS = "50"
 FEED_ARCHIVE_MAX_ITEMS = "500"

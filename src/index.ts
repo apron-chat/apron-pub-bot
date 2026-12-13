@@ -7,6 +7,8 @@
  *   These and `/` go through the edge cache (CACHE_SECONDS) when public.
  * - `GET /archive.xml?before=…`: older pages of it, back to the first item.
  * - `GET /`: a page that says what the feed is and shows its items (`?before=` pages back).
+ * - `GET /favicon.ico`: a redirect to the server's avatar, the pages' icon.
+ * - `GET /robots.txt`: for a private feed, keeps all crawlers out.
  * - cron: register, catch up, and poll the followed feeds.
  */
 
@@ -14,6 +16,7 @@ import { DurableObject } from "cloudflare:workers";
 import { PublicistBot as Bot } from "./bot.ts";
 import { edgeCached } from "./cache.ts";
 import { loadConfig, type Env } from "./config.ts";
+import { robotsTxt } from "./page.ts";
 import { Store } from "./store.ts";
 
 export type { Env } from "./config.ts";
@@ -34,6 +37,7 @@ export class PublicistBot extends DurableObject<Env> {
 		if (path === "/apron") return bot.handleWebhook(request);
 		if (FEED_PATHS.has(path)) return bot.serveFeed(request);
 		if (path === "/") return bot.serveIndex(request);
+		if (path === "/favicon.ico") return bot.serveFavicon();
 		return new Response("Not found", { status: 404 });
 	}
 
@@ -50,7 +54,8 @@ export default {
 	async fetch(request, env, ctx): Promise<Response> {
 		const path = new URL(request.url).pathname;
 		if (path === "/healthz") return new Response("ok");
-		if (path === "/apron") return stub(env).fetch(request);
+		if (path === "/robots.txt") return robotsTxt(loadConfig(env).feedAccess === "public");
+		if (path === "/apron" || path === "/favicon.ico") return stub(env).fetch(request);
 		if (path === "/" || FEED_PATHS.has(path)) {
 			const config = loadConfig(env);
 			return edgeCached(request, (target) => stub(env).fetch(target), {
