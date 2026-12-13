@@ -14,20 +14,23 @@
  * - A reaction with the publish emoji publishes the message to the feed,
  *   and the bot confirms with its own reaction. When nobody's reactions
  *   hold the emoji any more, the bot takes the message down again.
+ * - Someone else's message waits for its author's consent (CONSENT): the
+ *   bot asks them in a reply, and their reaction to that reply answers yes,
+ *   no, or yes without their name. Only the author's reaction counts.
  * - A mention is a command (commands.ts).
  * - On each run it also polls the feeds that are due (rss/poll.ts), and
  *   posts their new entries in their rooms.
  */
 
 import { ApronError, hasEmoji, type Embed, sameAddress, logIdAfter, nextLogId, type HistoryResult, type Message, type ReactionSet, type Records, type Room, type ServerFrame, type SocketFactory, type User, type WebhookParams } from "./apron.ts";
-import { helpText, parseCommand, type Command } from "./commands.ts";
+import { helpText, parseCommand, who, type Command } from "./commands.ts";
 import { DEFAULT_BOT_NAME, isPublicOrigin, type Config } from "./config.ts";
 import { feedRequest, pollFeed, type PollOutcome } from "./rss/poll.ts";
-import { bodyHtml, isFullItem, messageLink, renderFeed, sharedLink, type FeedMeta } from "./rss/render.ts";
+import { ANONYMOUS_NAME, bodyHtml, isFullItem, messageLink, publicKey, renderFeed, sharedLink, type FeedMeta } from "./rss/render.ts";
 import type { FeedEntry } from "./rss/parse.ts";
 import { renderPage, type PageOptions } from "./page.ts";
 import { Session } from "./session.ts";
-import type { FeedRow, Item, Store } from "./store.ts";
+import type { Answer, FeedRow, Item, Proposal, Store } from "./store.ts";
 import { escapeHtml, escapeMarkdown, htmlToText, redactUrl, safeUrl, shortHash, truncate } from "./text.ts";
 import { checkSignature, verificationResponse } from "./webhook.ts";
 
@@ -65,6 +68,10 @@ const FAILURES_BEFORE_NOTICE = 8;
 const SEEN_RETENTION_MS = 30 * 24 * 3600_000;
 /** How long a webhook call may wait for the registration that it verifies. */
 const REGISTRATION_WAIT_MS = 10_000;
+/** Prompts that one run posts at most again, after posting them failed. */
+const PROMPTS_PER_RUN = 5;
+/** How long a proposal waits for its author's answer. */
+const PROPOSAL_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 export interface BotDeps {
 	config: Config;
@@ -166,6 +173,8 @@ export class PublicistBot {
 				// The newest server frame: a server MAY send one after sign-in, with more in it (§3.1).
 				this.saveServerInfo(conn.server ?? server);
 				this.reconcile(session);
+				await this.expireProposals(session);
+				await this.promptAgain(session);
 				await session.finish();
 			} finally {
 				session.close();
@@ -272,12 +281,20 @@ export class PublicistBot {
 		}
 		const webhookUrl = `${publicUrl}/apron`;
 		const triggers = wantedTriggers(offered.triggers);
-		// With ext:push_filters, only changes to the publish emoji, in every public room too; the
-		// server may refuse all_public_rooms, and then each next choice is tried, down to no filter.
+		// With ext:push_filters, only changes to the publish emoji and ANONYMOUS_EMOJI (an author's own
+		// toggle), in every public room too, and to the answers on the bot's own messages (its consent prompts). The server may refuse emojis_on_mine or
+		// all_public_rooms, and then each next choice is tried, down to no filter: without emojis_on_mine,
+		// answers come with the next run's history instead.
 		const filters: (Record<string, unknown> | undefined)[] = [undefined];
 		if (triggers.includes("reactions") && server.capabilities?.includes("ext:push_filters")) {
-			const emojis = [this.config.publishEmoji, ...(this.config.linkEmoji ? [this.config.linkEmoji] : [])];
-			filters.unshift({ reactions: { emojis, all_public_rooms: true } }, { reactions: { emojis } });
+			const emojis = [this.config.publishEmoji, ...(this.config.linkEmoji ? [this.config.linkEmoji] : []), this.config.anonymousEmoji];
+			const mine = this.config.consent ? { emojis_on_mine: [this.config.acceptEmoji, this.config.declineEmoji, this.config.anonymousEmoji] } : undefined;
+			filters.unshift(
+				...(mine ? [{ reactions: { emojis, ...mine, all_public_rooms: true } }] : []),
+				{ reactions: { emojis, all_public_rooms: true } },
+				...(mine ? [{ reactions: { emojis, ...mine } }] : []),
+				{ reactions: { emojis } },
+			);
 		}
 		const wanted = JSON.stringify({ triggers, filters: filters[0] ?? null });
 		const unchanged = this.store.get("webhook_url") === webhookUrl && this.store.get("registration") === wanted;
@@ -592,7 +609,24 @@ export class PublicistBot {
 	private async onMessage(message: Message, context: Context): Promise<void> {
 		const messageId = message.message_id;
 		if (!messageId) return;
+		// A deleted message is no longer proposed: its prompt goes too.
+		const proposal = message.deleted && logIdAfter(message.log_id, messageId) ? this.store.proposal(messageId) : undefined;
+		if (proposal) {
+			this.store.deleteProposal(messageId);
+			await this.deletePrompt(proposal, context);
+		}
+		// A deleted question (by a moderator, say) ends a proposal still waiting, and a new publish
+		// reaction asks again. An answered one keeps its answer, which the author's reactions on the
+		// post can still change.
+		const asked = message.deleted ? this.store.proposalByPrompt(messageId) : undefined;
+		if (asked) {
+			this.log(`the question about ${asked.message_id} was deleted`);
+			if (this.decision(asked) === "pending") this.store.deleteProposal(asked.message_id);
+			else this.store.saveProposal({ ...asked, prompt_id: null });
+		}
 		const item = this.store.item(messageId);
+		// An item FEED_ARCHIVE_MAX_ITEMS deleted keeps its announcement, until its message is deleted.
+		if (!item && message.deleted && logIdAfter(message.log_id, messageId)) await this.retract(messageId, context);
 		if (item && logIdAfter(message.log_id, messageId)) {
 			if (message.deleted) {
 				this.store.deleteItem(messageId);
@@ -676,42 +710,265 @@ export class PublicistBot {
 	}
 
 	private async applyReaction(set: ReactionSet, from: User, emojis: string[], context: Context): Promise<void> {
+		// A reaction to the bot's question about a proposal: the author's answer.
+		const asked = this.store.proposalByPrompt(set.message_id);
+		if (asked) {
+			await this.onAnswer(asked, set, from, emojis, context);
+			return;
+		}
 		// PUBLISH_EMOJI asks for the full post, LINK_EMOJI for its first link; the full post wins.
 		const full = hasEmoji(emojis, this.config.publishEmoji);
 		const wants = full || (this.config.linkEmoji !== undefined && hasEmoji(emojis, this.config.linkEmoji));
+		// A proposal holds its publishers, published or not.
+		const proposal = this.store.proposal(set.message_id);
+		if (proposal) {
+			await this.onProposalReaction(proposal, set, from, emojis, wants, full, context);
+			return;
+		}
 		const item = this.store.item(set.message_id);
 		if (!item) {
-			if (wants) await this.publish(set, from, full, context);
+			if (wants) await this.publish(set, from, emojis, full, context);
 			return;
 		}
 		const listed = item.publishers.includes(from.user_id);
+		if (from.user_id === item.author_id) {
+			// The author's DECLINE_EMOJI on their own post takes it out, whoever wants it. It's kept as their no, in a
+			// proposal without a question, which their own publish reaction (without the no) takes back.
+			if (hasEmoji(emojis, this.config.declineEmoji)) {
+				this.log(`${from.user_id} declined their own ${set.message_id}`);
+				const others = item.publishers.filter((id) => id !== from.user_id);
+				this.store.saveProposal({ message_id: item.message_id, room_id: item.room_id, author_id: item.author_id, proposer_id: others[0] ?? from.user_id, publishers: others, full_publishers: item.full_publishers.filter((id) => id !== from.user_id), answer: "pending", post_answer: "declined", post_anonymous: this.wantsAnonymous(emojis), prompt_id: null, created_at: this.now() });
+				await this.unpublish(set.message_id, set.log_id, context);
+				return;
+			}
+			// Taking their own publish reaction off takes it out too; someone else's next one asks them first.
+			if (listed && !wants) {
+				await this.unpublish(set.message_id, set.log_id, context);
+				return;
+			}
+			// Here only the author's own reactions make it anonymous: their current ones say whether it is.
+			if (!wants) {
+				if (this.wantsAnonymous(emojis) !== Boolean(item.anonymous)) await this.updateItem(item, { ...item, anonymous: this.wantsAnonymous(emojis) }, context);
+				return;
+			}
+		}
 		if (wants) {
 			// Only people who may publish keep a message published; others' reactions are ignored.
 			if (!listed && !(await this.hasRole(this.config.publishRoles, from, set.room_id, context))) return;
 			const others = item.full_publishers.filter((id) => id !== from.user_id);
-			await this.updateItem(item, { ...item, publishers: listed ? item.publishers : [...item.publishers, from.user_id], full_publishers: full ? [...others, from.user_id] : others }, context);
+			// The author's own reactions say whether it is anonymous: with ANONYMOUS_EMOJI among them, it is.
+			const anonymous = from.user_id === item.author_id ? this.wantsAnonymous(emojis) : item.anonymous;
+			await this.updateItem(item, { ...item, publishers: listed ? item.publishers : [...item.publishers, from.user_id], full_publishers: full ? [...others, from.user_id] : others, anonymous }, context);
 		} else if (listed) {
 			const publishers = item.publishers.filter((id) => id !== from.user_id);
 			if (publishers.length) {
 				await this.updateItem(item, { ...item, publishers, full_publishers: item.full_publishers.filter((id) => id !== from.user_id) }, context);
 				return;
 			}
-			this.store.deleteItem(set.message_id);
-			this.store.bumpFeedVersion(this.now());
-			context.session.send({ method: "reactions", id: `unpub-${set.message_id}-${set.log_id}`, params: { message_id: set.message_id, emojis: [] } });
-			await this.retract(set.message_id, context);
+			await this.unpublish(set.message_id, set.log_id, context);
 		}
 	}
 
-	/** Saves a published item's publishers; when that turns it from a link into the full post or back, the feed and announcement follow. */
+	/** Takes a message out of the feed, takes the confirming reaction off, and deletes its announcement. */
+	private async unpublish(messageId: string, logId: string | undefined, context: Context): Promise<void> {
+		this.store.deleteItem(messageId);
+		this.store.bumpFeedVersion(this.now());
+		context.session.send({ method: "reactions", id: `unpub-${messageId}-${logId ?? this.now()}`, params: { message_id: messageId, emojis: [] } });
+		await this.retract(messageId, context);
+	}
+
+	// Consent (CONSENT)
+
+	/** A publisher's reaction to a proposed message: as for an item, its publishers change, and the proposal settles. */
+	private async onProposalReaction(proposal: Proposal, set: ReactionSet, from: User, emojis: string[], wants: boolean, full: boolean, context: Context): Promise<void> {
+		const listed = proposal.publishers.includes(from.user_id);
+		const others = proposal.full_publishers.filter((id) => id !== from.user_id);
+		if (from.user_id === proposal.author_id) {
+			// The author's reactions on their own post are an answer too, kept apart from the one on the question.
+			const declined = hasEmoji(emojis, this.config.declineEmoji);
+			const publishes = wants && !declined;
+			const may = publishes && (listed || (await this.hasRole(this.config.publishRoles, from, set.room_id, context)));
+			await this.settle({
+				...proposal,
+				post_answer: declined ? "declined" : wants ? "yes" : "none",
+				post_anonymous: this.wantsAnonymous(emojis),
+				publishers: may ? (listed ? proposal.publishers : [...proposal.publishers, from.user_id]) : proposal.publishers.filter((id) => id !== from.user_id),
+				full_publishers: may && full ? [...others, from.user_id] : others,
+			}, set.log_id, context);
+			return;
+		}
+		if (wants) {
+			if (!listed && !(await this.hasRole(this.config.publishRoles, from, set.room_id, context))) return;
+			await this.settle({ ...proposal, publishers: listed ? proposal.publishers : [...proposal.publishers, from.user_id], full_publishers: full ? [...others, from.user_id] : others }, set.log_id, context);
+		} else if (listed) {
+			await this.settle({ ...proposal, publishers: proposal.publishers.filter((id) => id !== from.user_id), full_publishers: others }, set.log_id, context);
+		}
+	}
+
+	/**
+	 * The author's decision, from their current answers on the question and on
+	 * the post: a no on either wins; else a yes on either publishes, without
+	 * their name where 🥷 is among either. Without CONSENT, no answer is a yes.
+	 */
+	private decision(proposal: Proposal): Answer {
+		if (proposal.answer === "declined" || proposal.post_answer === "declined") return "declined";
+		const yes = proposal.answer === "accepted" || proposal.answer === "anonymous" || proposal.post_answer === "yes" || !this.config.consent;
+		if (!yes) return "pending";
+		return proposal.answer === "anonymous" || proposal.post_anonymous ? "anonymous" : "accepted";
+	}
+
+	/** Whether an author's own reactions on their message ask to publish it without their name. */
+	private wantsAnonymous(emojis: readonly string[]): boolean {
+		return hasEmoji(emojis, this.config.anonymousEmoji);
+	}
+
+	/** The author's reaction set on the bot's question: their answer. Anyone else's is not an answer. */
+	private async onAnswer(proposal: Proposal, set: ReactionSet, from: User, emojis: string[], context: Context): Promise<void> {
+		if (from.user_id !== proposal.author_id) return;
+		// No wins over yes, and yes without the name over yes, so the more careful answer holds when the set has several.
+		const answer: Answer = hasEmoji(emojis, this.config.declineEmoji) ? "declined"
+			: hasEmoji(emojis, this.config.anonymousEmoji) ? "anonymous"
+			: hasEmoji(emojis, this.config.acceptEmoji) ? "accepted"
+			: "pending";
+		if (answer === proposal.answer) return;
+		this.log(`${proposal.author_id} answered ${answer} for ${proposal.message_id}`);
+		await this.settle({ ...proposal, answer }, set.log_id, context);
+	}
+
+	/**
+	 * Saves a proposal and brings the feed in line with it: published while
+	 * someone wants it and the author said yes (or reacted to publish it
+	 * themselves), else not. Without publishers it is withdrawn, and its
+	 * question deleted.
+	 */
+	private async settle(proposal: Proposal, logId: string, context: Context): Promise<void> {
+		const item = this.store.item(proposal.message_id);
+		const answer = this.decision(proposal);
+		if (!proposal.publishers.length && answer !== "declined") {
+			this.store.deleteProposal(proposal.message_id);
+			if (item) await this.unpublish(proposal.message_id, logId, context);
+			await this.deletePrompt(proposal, context);
+			return;
+		}
+		// A no is kept, with its question, even with no one left who wants the post: asking for it
+		// again neither asks the author again nor publishes it, until they change their answer.
+		this.store.saveProposal(proposal);
+		if (answer !== "accepted" && answer !== "anonymous") {
+			if (item) await this.unpublish(proposal.message_id, logId, context);
+			return;
+		}
+		const anonymous = answer === "anonymous";
+		if (item) {
+			await this.updateItem(item, { ...item, publishers: proposal.publishers, full_publishers: proposal.full_publishers, anonymous }, context);
+			return;
+		}
+		// The room may have changed since the proposal: private now, or no longer in PUBLISH_ROOMS.
+		const refusal = await this.roomRefusal(proposal.room_id, context);
+		if (refusal) {
+			this.log(`not publishing ${proposal.message_id}: ${refusal}`);
+			return;
+		}
+		const message = context.messages.get(proposal.message_id) ?? (await this.readMessage(proposal.room_id, proposal.message_id, logId, context));
+		if (!message || message.deleted || !message.body) {
+			this.log(`not publishing ${proposal.message_id}: message not found`);
+			return;
+		}
+		const { text, embeds } = this.itemContent(message);
+		if (!proposal.full_publishers.length && !sharedLink(text, JSON.parse(embeds) as Embed[])) {
+			this.log(`not publishing ${proposal.message_id}: no link to share`);
+			return;
+		}
+		await this.createItem(message, proposal.room_id, proposal.publishers, proposal.full_publishers, anonymous, logId, context);
+	}
+
+	/** Asks a message's author whether the bot may publish it, in a reply that mentions them. */
+	private async propose(message: Message, roomId: string, from: User, full: boolean, context: Context): Promise<void> {
+		const proposal: Proposal = {
+			message_id: message.message_id!,
+			room_id: roomId,
+			author_id: message.from.user_id,
+			proposer_id: from.user_id,
+			publishers: [from.user_id],
+			full_publishers: full ? [from.user_id] : [],
+			answer: "pending",
+			post_answer: "none",
+			post_anonymous: false,
+			prompt_id: null,
+			created_at: this.now(),
+		};
+		this.store.saveProposal(proposal);
+		this.log(`asking ${proposal.author_id} to publish ${proposal.message_id}, for ${from.user_id}`);
+		await this.withOwnSession(context, (session) => this.postPrompt(proposal, session), "consent prompt");
+	}
+
+	/** The question, as a reply to the proposed message. The prompt_id is saved once it is posted. */
+	private async postPrompt(proposal: Proposal, session: Session): Promise<void> {
+		const where = this.config.announceRoom ? `via #${this.config.announceRoom}` : `to ${escapeMarkdown(this.feedTitle())}`;
+		const text = `@${proposal.author_id} Your post was proposed for publishing ${where} by @${proposal.proposer_id}. React with ${this.config.acceptEmoji} to accept, ${this.config.declineEmoji} to decline, ${this.config.anonymousEmoji} to post the content anonymously.`;
+		const result = await session.request<{ message_id?: string }>("message", {
+			room_id: proposal.room_id,
+			reply_to: { message_id: proposal.message_id },
+			body: { text, format: "markdown", mentions: [proposal.author_id] },
+		});
+		if (!result.message_id) throw new Error("the server gave the question no message_id");
+		if (!this.store.proposal(proposal.message_id)) {
+			await session.request("message", { message_id: result.message_id, room_id: proposal.room_id, deleted: true });
+			return;
+		}
+		this.store.saveProposal({ ...this.store.proposal(proposal.message_id)!, prompt_id: result.message_id });
+	}
+
+	/** Posts the questions that failed to post before, a few a run. */
+	private async promptAgain(session: Session): Promise<void> {
+		if (!this.config.consent) return;
+		for (const proposal of this.store.unprompted(PROMPTS_PER_RUN)) {
+			try {
+				await this.postPrompt(proposal, session);
+			} catch (error) {
+				this.log(`asking ${proposal.author_id} about ${proposal.message_id} failed: ${error instanceof Error ? error.message : String(error)}`);
+				this.store.promptFailed(proposal.message_id);
+				if (isRetryAfter(error)) return;
+			}
+		}
+	}
+
+	/** Proposals with no answer after PROPOSAL_TTL_MS end, and their questions go. */
+	private async expireProposals(session: Session): Promise<void> {
+		for (const proposal of this.store.expiredProposals(this.now() - PROPOSAL_TTL_MS)) {
+			try {
+				// The question goes first: a failed delete keeps the proposal, for the next run.
+				if (proposal.prompt_id) await session.request("message", { message_id: proposal.prompt_id, room_id: proposal.room_id, deleted: true });
+			} catch (error) {
+				this.log(`deleting the question about ${proposal.message_id} failed: ${error instanceof Error ? error.message : String(error)}`);
+				if (isRetryAfter(error)) return;
+				continue;
+			}
+			this.log(`no answer about ${proposal.message_id} in 7 days: the proposal ends`);
+			this.store.deleteProposal(proposal.message_id);
+		}
+	}
+
+	/** Deletes the bot's question about a proposal that is withdrawn. */
+	private async deletePrompt(proposal: Proposal, context: Context): Promise<void> {
+		if (!proposal.prompt_id) return;
+		const promptId = proposal.prompt_id;
+		await this.withOwnSession(context, (session) => session.request("message", { message_id: promptId, room_id: proposal.room_id, deleted: true }), "deleting a consent prompt");
+	}
+
+	/** Saves a published item's publishers; when that turns it from a link into the full post or back, or changes whether it is anonymous, the feed and announcement follow. */
 	private async updateItem(before: Item, after: Item, context: Context): Promise<void> {
 		this.store.saveItem(after);
-		if (isFullItem(before) === isFullItem(after)) return;
+		if (isFullItem(before) === isFullItem(after) && Boolean(before.anonymous) === Boolean(after.anonymous)) return;
 		this.store.bumpFeedVersion(this.now());
+		if (Boolean(before.anonymous) !== Boolean(after.anonymous)) {
+			// An edit would keep the earlier version in the room's log: the announcement is posted anew.
+			await this.retract(after.message_id, context);
+			if (this.store.announcement(after.message_id)) return;
+		}
 		await this.announce(after, context);
 	}
 
-	private async publish(set: ReactionSet, from: User, full: boolean, context: Context): Promise<void> {
+	private async publish(set: ReactionSet, from: User, emojis: string[], full: boolean, context: Context): Promise<void> {
 		const roomId = set.room_id;
 		const refusal = await this.publishRefusal(roomId, from, context);
 		if (refusal) {
@@ -732,22 +989,39 @@ export class PublicistBot {
 			this.log(`not publishing ${set.message_id}: no link to share`);
 			return;
 		}
-		await this.lookUpAuthor(message, message.room_id ?? roomId, context);
+		// Someone else's message waits for its author's yes, unless the author is a bot, which cannot answer.
+		const author = message.from.user_id;
+		if (this.config.consent && author !== from.user_id && !(await this.isBot(message.from, message.room_id ?? roomId, context))) {
+			await this.propose(message, message.room_id ?? roomId, from, full, context);
+			return;
+		}
+		// The author's own ANONYMOUS_EMOJI next to their publish reaction: published without their name.
+		await this.createItem(message, message.room_id ?? roomId, [from.user_id], full ? [from.user_id] : [], author === from.user_id && this.wantsAnonymous(emojis), set.log_id, context);
+	}
+
+	/** Publishes a message: saves its item, confirms with the bot's reaction, and announces it. */
+	private async createItem(message: Message, roomId: string, publishers: string[], fullPublishers: string[], anonymous: boolean, logId: string, context: Context): Promise<void> {
+		const messageId = message.message_id!;
+		await this.lookUpAuthor(message, roomId, context);
 		const content = this.itemContent(message, context);
 		const now = this.now();
 		const item: Item = {
-			message_id: set.message_id,
-			room_id: message.room_id ?? roomId,
+			message_id: messageId,
+			room_id: roomId,
 			author_id: message.from.user_id,
 			...content,
-			publishers: [from.user_id],
-			full_publishers: full ? [from.user_id] : [],
+			publishers,
+			full_publishers: fullPublishers,
 			published_at: now,
 			updated_at: now,
+			anonymous,
 		};
 		this.store.saveItem(item);
+		// FEED_ARCHIVE_MAX_ITEMS: the oldest items past it go. Their messages keep the bot's reaction and announcement, as chat history.
+		const pruned = this.config.archiveMaxItems ? this.store.pruneItems(this.config.archiveMaxItems) : 0;
+		if (pruned) this.log(`FEED_ARCHIVE_MAX_ITEMS: deleted the ${pruned} oldest items`);
 		this.store.bumpFeedVersion(now);
-		context.session.send({ method: "reactions", id: `pub-${set.message_id}-${set.log_id}`, params: { message_id: set.message_id, emojis: [this.config.confirmEmoji] } });
+		context.session.send({ method: "reactions", id: `pub-${messageId}-${logId}`, params: { message_id: messageId, emojis: [this.config.confirmEmoji] } });
 		await this.announce(item, context);
 	}
 
@@ -763,14 +1037,17 @@ export class PublicistBot {
 		if (!roomId || item.room_id === roomId) return;
 		const room = await this.roomInfo(item.room_id, context);
 		const publicUrl = this.publicUrl();
-		const author = item.author_name ?? item.author_id;
+		// Anonymous: no name, and no link to the post, which shows it.
+		const links = this.config.itemLinks && !item.anonymous;
+		const author = item.anonymous ? ANONYMOUS_NAME : item.author_name ?? item.author_id;
 		const roomTitle = room?.title ?? item.room_id;
-		const permalink = this.config.itemLinks ? messageLink(this.config.server, item.room_id, item.message_id) : undefined;
-		const source = { author_id: item.author_id, author_name: author, room_title: roomTitle, room_id: item.room_id, message_id: item.message_id, ...(this.config.itemLinks ? { server: this.config.server } : {}) };
+		const permalink = links ? messageLink(this.config.server, item.room_id, item.message_id) : undefined;
+		// An anonymous item says nothing of where its post is either.
+		const source = item.anonymous ? { author_name: author } : { author_id: item.author_id, author_name: author, room_title: roomTitle, room_id: item.room_id, message_id: item.message_id, ...(links ? { server: this.config.server } : {}) };
 		const shared = isFullItem(item) ? undefined : sharedLink(item.text, JSON.parse(item.embeds) as Embed[]);
 		const entry: FeedEntry = isFullItem(item)
 			? { key: item.message_id, link: permalink, apron: { ...source, text: item.text, format: item.format } }
-			: { key: item.message_id, title: shared?.title ?? shared?.url ?? `${author} in ${roomTitle}`, link: shared?.url ?? permalink, summary: shared?.description, author, apron: source };
+			: { key: item.message_id, title: shared?.title ?? shared?.url ?? (item.anonymous ? `Shared by ${author}` : `${author} in ${roomTitle}`), link: shared?.url ?? permalink, summary: shared?.description, author, apron: source };
 		const text = formatEntry(entry, this.feedTitle(), this.config.feedAccess === "public" && publicUrl ? `${publicUrl}/feed.xml` : undefined);
 		const existing = this.store.announcement(item.message_id);
 		if (existing?.text === text) return;
@@ -801,12 +1078,12 @@ export class PublicistBot {
 	 * the bot's rooms and the call's (recipes/bot.md step 13), and ANNOUNCE_ROOM
 	 * may be neither. Posting needs no join.
 	 */
-	private async withOwnSession(context: Context, task: (session: Session) => Promise<unknown>): Promise<void> {
+	private async withOwnSession(context: Context, task: (session: Session) => Promise<unknown>, what = "announcement"): Promise<void> {
 		const session = context.session.inResponse ? this.session(false) : context.session;
 		try {
 			await task(session);
 		} catch (error) {
-			this.log(`announcement failed: ${error instanceof Error ? error.message : String(error)}`);
+			this.log(`${what} failed: ${error instanceof Error ? error.message : String(error)}`);
 		} finally {
 			if (session !== context.session) session.close();
 		}
@@ -850,23 +1127,53 @@ export class PublicistBot {
 		}
 	}
 
-	/** Whether a user has one of `roles`; any user when `roles` is empty. Bots never do. */
+	/**
+	 * Whether a user passes a role list (config.ts parseRoles): one of its
+	 * roles, if it lists any, and none of its `!role`s. `!guest` also keeps
+	 * out a guest's user_id. Bots never pass. The user's current roles are
+	 * read only where the list needs them: `!guest` and `!bot` alone do not.
+	 */
 	private async hasRole(roles: readonly string[], from: User, roomId: string, context: Context): Promise<boolean> {
-		let user = context.users.get(from.user_id);
-		if (!user && roles.length) {
-			// Recorded objects may leave roles out (§3.3.1): read the member's current object.
-			try {
-				const result = await context.session.request<{ users?: User[] }>("room_list", { room_id: roomId, members: true, user_id: from.user_id });
-				user = result.users?.find((entry) => entry.user_id === from.user_id);
-				if (user) context.users.set(user.user_id, user);
-			} catch (error) {
-				if (isRetryAfter(error)) throw error;
-				this.log(`room_list members ${roomId} failed: ${error instanceof Error ? error.message : String(error)}`);
-			}
-		}
-		const userRoles = (user ?? from).roles ?? [];
+		const allowed = roles.filter((role) => !role.startsWith("!"));
+		const denied = roles.filter((role) => role.startsWith("!")).map((role) => role.slice(1));
+		if (denied.includes("guest") && /^guest_\d+$/.test(from.user_id)) return false;
+		// Only `!guest` reads no roles. Without roles to go by, a list that needs them keeps the person out.
+		const needsRoles = allowed.length > 0 || denied.some((role) => role !== "guest");
+		const user = needsRoles ? await this.lookUpUser(from, roomId, context) : context.users.get(from.user_id) ?? from;
+		if (!user) return false;
+		const userRoles = user.roles ?? [];
 		if (userRoles.includes("bot")) return false;
-		return !roles.length || roles.some((role) => userRoles.includes(role));
+		if (denied.some((role) => userRoles.includes(role))) return false;
+		return !allowed.length || allowed.some((role) => userRoles.includes(role));
+	}
+
+	/** Whether a user is a bot, by their current object's roles. */
+	private async isBot(from: User, roomId: string, context: Context): Promise<boolean> {
+		return ((await this.currentUser(from, roomId, context)).roles ?? []).includes("bot");
+	}
+
+	/** A user's current object, with their roles: from the call, else the room's members; the recorded one where neither has it. */
+	private async currentUser(from: User, roomId: string, context: Context): Promise<User> {
+		return (await this.lookUpUser(from, roomId, context)) ?? from;
+	}
+
+	/** A user's current object from the call or the room's members; undefined where neither has it. */
+	private async lookUpUser(from: User, roomId: string, context: Context): Promise<User | undefined> {
+		const known = context.users.get(from.user_id);
+		if (known) return known;
+		// Recorded objects may leave roles out (§3.3.1): read the member's current object.
+		try {
+			const result = await context.session.request<{ users?: User[] }>("room_list", { room_id: roomId, members: true, user_id: from.user_id });
+			const user = result.users?.find((entry) => entry.user_id === from.user_id);
+			if (user) {
+				context.users.set(user.user_id, user);
+				return user;
+			}
+		} catch (error) {
+			if (isRetryAfter(error)) throw error;
+			this.log(`room_list members ${roomId} failed: ${error instanceof Error ? error.message : String(error)}`);
+		}
+		return undefined;
 	}
 
 	/**
@@ -904,6 +1211,7 @@ export class PublicistBot {
 
 	private async onCommand(message: Message, from: User, context: Context): Promise<void> {
 		const command = parseCommand(message.body?.text ?? "", context.self.user_id);
+		if (command.kind === "none") return;
 		const roomId = message.room_id ?? "";
 		let reply: string;
 		try {
@@ -919,7 +1227,7 @@ export class PublicistBot {
 		});
 	}
 
-	private async runCommand(command: Command, roomId: string, from: User, context: Context): Promise<string> {
+	private async runCommand(command: Exclude<Command, { kind: "none" }>, roomId: string, from: User, context: Context): Promise<string> {
 		if (command.kind === "help") {
 			const publicUrl = this.publicUrl();
 			return helpText({
@@ -927,6 +1235,7 @@ export class PublicistBot {
 				publishEmoji: this.config.publishEmoji,
 				linkEmoji: this.config.linkEmoji,
 				confirmEmoji: this.config.confirmEmoji,
+				consent: this.config.consent ? { accept: this.config.acceptEmoji, decline: this.config.declineEmoji, anonymous: this.config.anonymousEmoji } : undefined,
 				publishRoles: this.config.publishRoles,
 				commandRoles: this.config.commandRoles,
 				feedUrl: this.config.feedAccess === "public" && publicUrl ? `${publicUrl}/feed.xml` : undefined,
@@ -949,7 +1258,7 @@ export class PublicistBot {
 			if (!feeds.length) return `I post no feeds in #${target}.`;
 			return [`Feeds that I post in #${target}:`, ...feeds.map((feed, index) => `${index + 1}. ${this.describeFeed(feed)}`)].join("\n");
 		}
-		if (!(await this.hasRole(this.config.commandRoles, from, roomId, context))) return `Only people with the role ${this.config.commandRoles.map((role) => `\`${role}\``).join(" or ")} can change my feeds.`;
+		if (!(await this.hasRole(this.config.commandRoles, from, roomId, context))) return `You can't change my feeds: that's for ${who(this.config.commandRoles)}.`;
 		if (command.kind === "feed_remove") {
 			const feeds = this.store.feeds(target);
 			const index = /^\d+$/.test(command.target) ? Number(command.target) - 1 : -1;
@@ -1121,9 +1430,21 @@ export class PublicistBot {
 			server: this.config.server,
 			guidPrefix: `${base}/#`,
 			itemLinks: this.config.itemLinks,
+			roomIds: this.config.roomIds,
 			ttlMinutes: 30,
 			generator: this.config.userAgent,
 		};
+	}
+
+	/**
+	 * A page's `before`: `<published_at>-<key>` of the last item of the page
+	 * before it, where the key is its public one (publicKey), so a page of an
+	 * anonymous item does not show its message_id. Null when absent or not one.
+	 */
+	private pageCursor(url: URL): { publishedAt: number; key: string; raw: string } | null {
+		const raw = url.searchParams.get("before") ?? "";
+		const match = /^(\d+)-(\d+|a-[0-9a-f-]{36})$/.exec(raw);
+		return match ? { publishedAt: Number(match[1]), key: match[2], raw } : null;
 	}
 
 	/** Whether a request may read the feed: always when it is public, else with one of FEED_KEYS. */
@@ -1156,10 +1477,10 @@ export class PublicistBot {
 		const meta = this.feedMeta(url.origin);
 		// The feed shows the newest FEED_MAX_ITEMS; /archive.xml pages back through every item kept (RFC 5005 paged feed).
 		const archive = url.pathname === "/archive.xml";
-		const cursor = archive ? /^(\d+)-(\d+)$/.exec(url.searchParams.get("before") ?? "") : null;
-		if (archive && url.searchParams.has("before") && !cursor) return new Response("before must be <published_at>-<message_id>", { status: 400 });
+		const cursor = archive ? this.pageCursor(url) : null;
+		if (archive && url.searchParams.has("before") && !cursor) return new Response("before must be a page's cursor", { status: 400 });
 		const size = this.config.feedMaxItems;
-		const page = cursor ? this.store.itemsBefore(Number(cursor[1]), cursor[2], size + 1) : this.store.latestItems(size + 1);
+		const page = cursor ? this.store.itemsBefore(cursor.publishedAt, cursor.key, size + 1) : this.store.latestItems(size + 1);
 		const items = page.slice(0, size);
 		// A key given in the query goes on to the next page, which needs it as well.
 		const key = url.searchParams.get("key");
@@ -1170,10 +1491,10 @@ export class PublicistBot {
 			return target.toString();
 		};
 		const last = items.at(-1);
-		if (page.length > size && last) meta.nextUrl = pageUrl(`${last.published_at}-${last.message_id}`);
+		if (page.length > size && last) meta.nextUrl = pageUrl(`${last.published_at}-${publicKey(last)}`);
 		if (archive) {
 			meta.firstUrl = pageUrl();
-			meta.selfUrl = `${meta.link.replace(/\/$/, "")}/archive.xml${cursor ? `?before=${cursor[0]}` : ""}`;
+			meta.selfUrl = `${meta.link.replace(/\/$/, "")}/archive.xml${cursor ? `?before=${encodeURIComponent(cursor.raw)}` : ""}`;
 		}
 		const version = this.store.feedVersion();
 		const etag = `"${version}-${(await shortHash(JSON.stringify(meta))).slice(0, 8)}"`;
@@ -1208,10 +1529,10 @@ export class PublicistBot {
 		const base = meta.link.replace(/\/$/, "");
 		// A private feed's items only with a key; the page itself says what the feed is.
 		const reader = this.feedReader(request);
-		const cursor = /^(\d+)-(\d+)$/.exec(url.searchParams.get("before") ?? "");
-		if (url.searchParams.has("before") && !cursor) return new Response("before must be <published_at>-<message_id>", { status: 400 });
+		const cursor = this.pageCursor(url);
+		if (url.searchParams.has("before") && !cursor) return new Response("before must be a page's cursor", { status: 400 });
 		const size = this.config.feedMaxItems;
-		const page = !reader ? [] : cursor ? this.store.itemsBefore(Number(cursor[1]), cursor[2], size + 1) : this.store.latestItems(size + 1);
+		const page = !reader ? [] : cursor ? this.store.itemsBefore(cursor.publishedAt, cursor.key, size + 1) : this.store.latestItems(size + 1);
 		const items = page.slice(0, size);
 		const key = url.searchParams.get("key");
 		const pageUrl = (before?: string, withKey = true) => {
@@ -1224,8 +1545,8 @@ export class PublicistBot {
 		return this.pageResponse(request, {
 			meta,
 			items,
-			pageUrl: pageUrl(cursor?.[0], false),
-			olderUrl: page.length > size && last ? pageUrl(`${last.published_at}-${last.message_id}`) : undefined,
+			pageUrl: pageUrl(cursor ? url.searchParams.get("before")! : undefined, false),
+			olderUrl: page.length > size && last ? pageUrl(`${last.published_at}-${publicKey(last)}`) : undefined,
 			newestUrl: cursor ? pageUrl() : undefined,
 		});
 	}

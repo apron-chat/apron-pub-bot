@@ -10,25 +10,24 @@ export type Command =
 	| { kind: "feed_remove"; target: string; roomId?: string }
 	| { kind: "feed_list"; roomId?: string }
 	| { kind: "published" }
-	| { kind: "help" };
+	| { kind: "help" }
+	| { kind: "none" };
 
 /**
- * Removes the mentions of the bot (`@id`, protocol Appendix A.3) and reads
- * the rest as a command. Returns help for anything else, so a mention is
- * always answered.
+ * Reads the command that follows a mention of the bot (`@id`, protocol
+ * Appendix A.3). A command word with arguments it can't use gets help; a
+ * mention with no command after it gets none, so talk about the bot is left
+ * alone.
  */
 export function parseCommand(text: string, botId: string): Command {
-	const mention = `@${botId}`;
-	const words = text
-		.trim()
-		.split(/\s+/)
-		// Mentions of the bot are whole words, perhaps with a colon or comma after them.
-		.filter((word) => word && word.replace(/[:,]$/, "") !== mention)
+	// A command starts with the bot's mention: "@pub help". Any other message gets no reply.
+	const [mention, ...words] = text.trim().split(/\s+/);
+	if (mention.replace(/[:,]$/, "") !== `@${botId}`) return { kind: "none" };
+	const [first, second, ...rest] = words
 		// Clients may wrap a URL in <…> or backticks.
-		.map((word) => word.replace(/^[<`]+|[>`]+$/g, ""));
-	// Skip words before the command, such as "hey" or a colon after the mention.
-	const start = words.findIndex((word) => KEYWORDS.has(word.toLowerCase()));
-	const [first, second, ...rest] = words.slice(Math.max(0, start)).map((word, index) => (index < 2 ? word.toLowerCase() : word));
+		.map((word) => word.replace(/^[<`]+|[>`]+$/g, ""))
+		.map((word, index) => (index < 2 ? word.toLowerCase() : word));
+	if (!KEYWORDS.has(first ?? "")) return { kind: "none" };
 	const room = (args: string[]) => args.find((word) => word.startsWith("#") && word.length > 1)?.slice(1);
 	const plain = (args: string[]) => args.filter((word) => !(word.startsWith("#") && word.length > 1));
 	if (first === "feed" || first === "feeds") {
@@ -47,6 +46,8 @@ export interface HelpOptions {
 	/** Absent when LINK_EMOJI is "none". */
 	linkEmoji?: string;
 	confirmEmoji: string;
+	/** The author's answers, where someone else's message waits for its author's consent (CONSENT). */
+	consent?: { accept: string; decline: string; anonymous: string };
 	/** Empty: anyone. */
 	publishRoles: readonly string[];
 	commandRoles: readonly string[];
@@ -60,11 +61,23 @@ export interface HelpOptions {
 	publishesHere: boolean;
 }
 
-/** Who may do something, from a role list: "anyone", or "people with the role `admin` or `mod`". Any one role is enough. */
-function who(roles: readonly string[]): string {
-	if (!roles.length) return "anyone";
-	const names = roles.map((role) => `\`${role}\``);
-	return `people with the role ${names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} or ${names[names.length - 1]}`}`;
+/** `a`, `a or b`, `a, b or c`. */
+function either(names: readonly string[], word: string): string {
+	return names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} ${word} ${names[names.length - 1]}`;
+}
+
+/**
+ * Who may do something, from a role list (config.ts parseRoles): "anyone",
+ * "people with the role `admin` or `mod`", "anyone but guests", and so on.
+ * Any one listed role is enough; a `!role` keeps its holders out.
+ */
+export function who(roles: readonly string[]): string {
+	const allowed = roles.filter((role) => !role.startsWith("!"));
+	// Bots are always kept out, so `!bot` says nothing more.
+	const denied = roles.filter((role) => role.startsWith("!") && role !== "!bot").map((role) => role.slice(1));
+	const base = allowed.length ? `people with the role ${either(allowed.map((role) => `\`${role}\``), "or")}` : "anyone";
+	if (!denied.length) return base;
+	return `${base} but ${either(denied.map((role) => (role === "guest" ? "guests" : `people with the role \`${role}\``)), "and")}`;
 }
 
 /** The reply to `@bot help`, and to any mention that is not a command. Lines follow the configuration. */
@@ -78,6 +91,7 @@ export function helpText(options: HelpOptions): string {
 	if (!options.publishesHere) lines.push("- Messages in this room can't be published.");
 	lines.push(`- React ${options.publishEmoji} to publish the whole message, with its author${options.itemLinks ? " and a link back to it" : ""}.`);
 	if (options.linkEmoji) lines.push(`- React ${options.linkEmoji} to share only the first link in the message, with its preview.`);
+	if (options.consent) lines.push(`- Someone else's message waits for its author: I ask them, and they answer by reacting to my question with ${options.consent.accept} (yes), ${options.consent.decline} (no) or ${options.consent.anonymous} (yes, without their name). They can change their answer later.`);
 	lines.push(`- I confirm with ${options.confirmEmoji}. It stays published until everyone who reacted takes their reaction off.`);
 	if (options.announceRoom) lines.push(`- I also post what I publish in #${options.announceRoom}.`);
 	lines.push(

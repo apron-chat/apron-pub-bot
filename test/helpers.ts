@@ -28,6 +28,8 @@ export function testConfig(overrides: Partial<Env> = {}): Config {
 		APRON_SERVER: "wss://chat.test/ws",
 		BOT_TOKEN: "bot-token",
 		PUBLIC_URL: "https://bot.test",
+		// On by default: the tests of consent turn it on, and the rest publish at once.
+		CONSENT: "off",
 		...overrides,
 	});
 }
@@ -74,6 +76,8 @@ export class FakeApron {
 	capabilities = ["rooms", "history", "reactions"];
 	/** Refuse ext.push_filters.reactions.all_public_rooms, as a server's policy may. */
 	denyAllPublicRooms = false;
+	/** Refuse ext.push_filters.reactions.emojis_on_mine, as a server from before it does. */
+	denyEmojisOnMine = false;
 	description: string | undefined;
 	avatar: string | undefined;
 
@@ -98,11 +102,11 @@ export class FakeApron {
 		return String(++this.logId);
 	}
 
-	post(userId: string, roomId: string, body: Message["body"]): Message {
+	post(userId: string, roomId: string, body: Message["body"], replyTo?: string): Message {
 		const id = this.nextLog();
 		// A recorded object: user_id and name only, as servers send it (§3.3.1).
 		const user = this.users.get(userId)!;
-		const message: Message = { message_id: id, log_id: id, room_id: roomId, from: { user_id: user.user_id, name: user.name }, body };
+		const message: Message = { message_id: id, log_id: id, room_id: roomId, from: { user_id: user.user_id, name: user.name }, body, ...(replyTo ? { reply_to: { message_id: replyTo } } : {}) };
 		this.messages.set(id, message);
 		this.records.push({ kind: "message", record: message });
 		return message;
@@ -207,6 +211,7 @@ export class FakeApron {
 			}
 			case "push_register":
 				if (this.denyAllPublicRooms && params.ext?.push_filters?.reactions?.all_public_rooms) throw Object.assign(new Error("all_public_rooms is not allowed"), { code: -32001 });
+				if (this.denyEmojisOnMine && params.ext?.push_filters?.reactions?.emojis_on_mine) throw Object.assign(new Error("ext.push_filters.reactions.emojis_on_mine is not a filter that this server applies"), { code: -32602 });
 				this.pushRegistrations.push(params);
 				return { endpoint_id: this.endpointId, state: "verifying" };
 			case "room_list": {
@@ -239,7 +244,7 @@ export class FakeApron {
 				};
 			}
 			case "message": {
-				if (!params.message_id) return { message_id: this.post(userId, params.room_id, params.body).message_id };
+				if (!params.message_id) return { message_id: this.post(userId, params.room_id, params.body, params.reply_to?.message_id).message_id };
 				const message = this.messages.get(params.message_id);
 				if (!message || message.from.user_id !== userId) throw Object.assign(new Error("Not your message"), { code: -32003 });
 				this.edit(params.message_id, params.deleted ? { deleted: true, body: undefined } : { body: params.body });

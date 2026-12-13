@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { formatEntry } from "../src/bot.ts";
-import { helpText, parseCommand } from "../src/commands.ts";
-import { serverAddress } from "../src/config.ts";
+import { helpText, parseCommand, who } from "../src/commands.ts";
+import { loadConfig, serverAddress } from "../src/config.ts";
 import { parseFeed } from "../src/rss/parse.ts";
 import { nextPoll, pollFeed, type PollState } from "../src/rss/poll.ts";
 import { bodyHtml, itemView } from "../src/rss/render.ts";
@@ -104,27 +104,38 @@ describe("pollFeed", () => {
 describe("commands", () => {
 	it("reads feed commands after the mention", () => {
 		expect(parseCommand("@pub feed add <https://x.test/f.xml> #news", "pub")).toEqual({ kind: "feed_add", url: "https://x.test/f.xml", roomId: "news" });
-		expect(parseCommand("hey @pub: FEED remove 2", "pub")).toEqual({ kind: "feed_remove", target: "2", roomId: undefined });
+		expect(parseCommand("@pub: FEED remove 2", "pub")).toEqual({ kind: "feed_remove", target: "2", roomId: undefined });
+		expect(parseCommand("hey @pub feed list", "pub")).toEqual({ kind: "none" });
 		expect(parseCommand("@pub feeds", "pub")).toEqual({ kind: "feed_list", roomId: undefined });
 		expect(parseCommand("@pub feed url", "pub")).toEqual({ kind: "published" });
-		expect(parseCommand("@pub what?", "pub")).toEqual({ kind: "help" });
+		expect(parseCommand("@pub what?", "pub")).toEqual({ kind: "none" });
+		expect(parseCommand("@pub", "pub")).toEqual({ kind: "none" });
+		expect(parseCommand("Now that we have @pub, we can setup a feed here of new episodes", "pub")).toEqual({ kind: "none" });
+		expect(parseCommand("ask @pub for help", "pub")).toEqual({ kind: "none" });
+		expect(parseCommand("@pub help?", "pub")).toEqual({ kind: "none" });
+		expect(parseCommand("help @pub", "pub")).toEqual({ kind: "none" });
+		expect(parseCommand("feed list", "pub")).toEqual({ kind: "none" });
+		expect(parseCommand("@pub feed nonsense", "pub")).toEqual({ kind: "help" });
 		expect(parseCommand("@pub feed add https://x.test/@pub/f.xml", "pub")).toEqual({ kind: "feed_add", url: "https://x.test/@pub/f.xml", roomId: undefined });
 	});
 
 	it("answers help with what the configuration allows", () => {
 		expect(parseCommand("@pub help", "pub")).toEqual({ kind: "help" });
-		const full = helpText({ botId: "pub", publishEmoji: "📣", linkEmoji: "🔗", confirmEmoji: "✅", publishRoles: ["admin", "mod"], commandRoles: ["admin", "mod"], feedUrl: "https://feed.test/feed.xml", itemLinks: true, announceRoom: "news", publishesHere: true });
+		const full = helpText({ botId: "pub", publishEmoji: "📣", linkEmoji: "🔗", confirmEmoji: "✅", consent: { accept: "👍", decline: "👎", anonymous: "🥷" }, publishRoles: ["admin", "mod"], commandRoles: ["admin", "mod"], feedUrl: "https://feed.test/feed.xml", itemLinks: true, announceRoom: "news", publishesHere: true });
 		expect(full).toContain("RSS feed: https://feed.test/feed.xml");
 		expect(full).toContain("**Publishing** (people with the role `admin` or `mod`):");
 		expect(full).toContain("and a link back to it");
 		expect(full).not.toContain("can't be published");
 		expect(full).toContain("React 🔗");
 		expect(full).toContain("in #news.");
+		expect(full).toContain("Someone else's message waits for its author");
+		expect(full).toContain("👍 (yes), 👎 (no) or 🥷 (yes, without their name)");
 		expect(full).toContain("`@pub help`");
 		const bare = helpText({ botId: "pub", publishEmoji: "📣", confirmEmoji: "✅", publishRoles: [], commandRoles: ["admin"], itemLinks: false, publishesHere: false });
 		expect(bare).not.toContain("🔗");
 		expect(bare).not.toContain("http");
 		expect(bare).not.toContain("I also post");
+		expect(bare).not.toContain("waits for its author");
 		expect(bare).toContain("**Publishing** (anyone):");
 		expect(bare).toContain("(people with the role `admin` can add and remove)");
 		expect(bare).toContain("Messages in this room can't be published.");
@@ -133,6 +144,27 @@ describe("commands", () => {
 });
 
 describe("config", () => {
+	it("reads role lists with !role exclusions, and says who they let in", () => {
+		const env = { BOT: undefined as never, APRON_SERVER: "chat.test", BOT_TOKEN: "t" };
+		expect(loadConfig({ ...env, PUBLISH_ROLES: "!guest, !bot" }).publishRoles).toEqual(["!guest", "!bot"]);
+		expect(loadConfig({ ...env, PUBLISH_ROLES: "!guest" }).commandRoles).toEqual(["admin", "mod"]);
+		expect(loadConfig({ ...env, COMMAND_ROLES: "!guest" }).commandRoles).toEqual(["!guest"]);
+		expect(() => loadConfig({ ...env, PUBLISH_ROLES: "admin,!" })).toThrow("PUBLISH_ROLES");
+		expect(who([])).toBe("anyone");
+		expect(who(["!guest", "!bot"])).toBe("anyone but guests");
+		expect(who(["admin", "mod", "!muted"])).toBe("people with the role `admin` or `mod` but people with the role `muted`");
+		expect(who(["!guest", "!muted"])).toBe("anyone but guests and people with the role `muted`");
+		expect(loadConfig(env).archiveMaxItems).toBeUndefined();
+		expect(loadConfig({ ...env, FEED_ARCHIVE_MAX_ITEMS: "500" }).archiveMaxItems).toBe(500);
+	});
+
+	it("asks for consent by default, with answers that differ", () => {
+		const env = { BOT: undefined as never, APRON_SERVER: "chat.test", BOT_TOKEN: "t" };
+		expect(loadConfig(env)).toMatchObject({ consent: true, acceptEmoji: "👍", declineEmoji: "👎", anonymousEmoji: "🥷" });
+		expect(loadConfig({ ...env, CONSENT: "false" }).consent).toBe(false);
+		expect(() => loadConfig({ ...env, DECLINE_EMOJI: "👍" })).toThrow("must differ");
+	});
+
 	it("takes APRON_SERVER as a host or an https address", () => {
 		expect(serverAddress("server.apron.chat")).toBe("wss://server.apron.chat/");
 		expect(serverAddress(" https://server.apron.chat ")).toBe("wss://server.apron.chat/");
@@ -170,7 +202,7 @@ describe("embeds in a full post", () => {
 			{ kind: "link", url: "https://site.test/a", og: { title: "Site A", description: "About A", image: { url: "https://site.test/a.jpg" } } },
 			{ kind: "upload", title: "pending.png" },
 		];
-		const view = itemView({ server: "wss://chat.test/ws", itemLinks: true }, { message_id: "1700000000000", room_id: "general", author_id: "bob", author_name: "Bob", text: "Before the fix:", format: "plain", embeds: JSON.stringify(embeds), publishers: ["alice"], full_publishers: ["alice"], published_at: 1, updated_at: 1 }, { title: "General" });
+		const view = itemView({ server: "wss://chat.test/ws", itemLinks: true, roomIds: true }, { message_id: "1700000000000", room_id: "general", author_id: "bob", author_name: "Bob", text: "Before the fix:", format: "plain", embeds: JSON.stringify(embeds), publishers: ["alice"], full_publishers: ["alice"], published_at: 1, updated_at: 1 }, { title: "General" });
 		// The uploaded image itself, full size, linked to the file, with no extra file-name link.
 		expect(view.html).toContain('<a href="https://chat.test/f/Zr8Tq1"><img src="https://chat.test/f/Zr8Tq1" alt="Dashboard before the fix"></a>');
 		expect(view.html).not.toContain(">before.png</a>");

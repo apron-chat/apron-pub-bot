@@ -50,6 +50,21 @@ const SCHEMA = [
 	`CREATE TABLE IF NOT EXISTS room_cursors (room_id TEXT PRIMARY KEY, log_id TEXT NOT NULL)`,
 	`CREATE TABLE IF NOT EXISTS reaction_seen (message_id TEXT NOT NULL, user_id TEXT NOT NULL, log_id TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (message_id, user_id))`,
 	`CREATE TABLE IF NOT EXISTS announcements (message_id TEXT PRIMARY KEY, room_id TEXT NOT NULL, announcement_id TEXT NOT NULL, text TEXT NOT NULL)`,
+	`CREATE TABLE IF NOT EXISTS proposals (
+		message_id TEXT PRIMARY KEY,
+		room_id TEXT NOT NULL,
+		author_id TEXT NOT NULL,
+		proposer_id TEXT NOT NULL,
+		publishers TEXT NOT NULL,
+		full_publishers TEXT NOT NULL DEFAULT '[]',
+		answer TEXT NOT NULL DEFAULT 'pending',
+		prompt_id TEXT,
+		prompt_tries INTEGER NOT NULL DEFAULT 0,
+		post_answer TEXT NOT NULL DEFAULT 'none',
+		post_anonymous INTEGER NOT NULL DEFAULT 0,
+		created_at INTEGER NOT NULL
+	)`,
+	`CREATE INDEX IF NOT EXISTS proposals_prompt ON proposals (prompt_id)`,
 ];
 
 export interface Item {
@@ -67,6 +82,41 @@ export interface Item {
 	full_publishers: string[];
 	published_at: number;
 	updated_at: number;
+	/** The author asked to be left out (CONSENT's anonymous answer): the feed, page, and announcement show neither them nor where or when they posted it. */
+	anonymous?: boolean;
+	/** A random id that stands for an anonymous item in public, in place of its message_id; set when it is first saved anonymous. */
+	public_id?: string | null;
+}
+
+/** The author's answer to a proposal: none yet, yes, no, or yes without their name. */
+export type Answer = "pending" | "accepted" | "declined" | "anonymous";
+
+/** What the author's own reactions on their post say: DECLINE_EMOJI is no, a publish emoji yes, else nothing. */
+export type PostAnswer = "none" | "yes" | "declined";
+
+/**
+ * Someone else's message that people reacted to publish (CONSENT): the bot
+ * asked its author in a reply (`prompt_id`), and publishes it only while
+ * the author's answer is yes. It holds the publishers, as an item does,
+ * whether or not the message is published.
+ */
+export interface Proposal {
+	message_id: string;
+	room_id: string;
+	author_id: string;
+	/** Who reacted first, whom the prompt names. */
+	proposer_id: string;
+	publishers: string[];
+	full_publishers: string[];
+	/** The author's answer on the question, from their current reactions there. */
+	answer: Answer;
+	/** The author's answer on the post itself, from their current reactions there. */
+	post_answer: PostAnswer;
+	/** Whether the author's current reactions on the post hold ANONYMOUS_EMOJI. */
+	post_anonymous: boolean;
+	/** The bot's reply that asks the author; null until it is posted. */
+	prompt_id: string | null;
+	created_at: number;
 }
 
 export interface FeedRow {
@@ -93,7 +143,23 @@ export interface RoomRow {
 }
 
 function itemFrom(row: Record<string, unknown>): Item {
-	return { ...(row as unknown as Item), publishers: JSON.parse(String(row.publishers)) as string[], full_publishers: JSON.parse(String(row.full_publishers ?? "[]")) as string[] };
+	return { ...(row as unknown as Item), publishers: JSON.parse(String(row.publishers)) as string[], full_publishers: JSON.parse(String(row.full_publishers ?? "[]")) as string[], anonymous: Boolean(row.anonymous) };
+}
+
+function proposalFrom(row: Record<string, unknown>): Proposal {
+	return {
+		message_id: String(row.message_id),
+		room_id: String(row.room_id),
+		author_id: String(row.author_id),
+		proposer_id: String(row.proposer_id),
+		publishers: JSON.parse(String(row.publishers)) as string[],
+		full_publishers: JSON.parse(String(row.full_publishers ?? "[]")) as string[],
+		answer: String(row.answer) as Answer,
+		post_answer: String(row.post_answer ?? "none") as PostAnswer,
+		post_anonymous: Boolean(row.post_anonymous),
+		prompt_id: row.prompt_id === null || row.prompt_id === undefined ? null : String(row.prompt_id),
+		created_at: Number(row.created_at),
+	};
 }
 
 export class Store {
@@ -112,6 +178,19 @@ export class Store {
 		} catch {
 			sql.exec(`ALTER TABLE items ADD COLUMN author_avatar TEXT`);
 		}
+		// Items from before CONSENT show their author.
+		try {
+			sql.exec(`SELECT anonymous FROM items LIMIT 0`);
+		} catch {
+			sql.exec(`ALTER TABLE items ADD COLUMN anonymous INTEGER NOT NULL DEFAULT 0`);
+		}
+		try {
+			sql.exec(`SELECT public_id FROM items LIMIT 0`);
+		} catch {
+			sql.exec(`ALTER TABLE items ADD COLUMN public_id TEXT`);
+		}
+		// Archive pages past an anonymous item find it by its public id.
+		sql.exec(`CREATE INDEX IF NOT EXISTS items_public ON items (public_id)`);
 	}
 
 	get(key: string): string | undefined {
@@ -155,30 +234,61 @@ export class Store {
 		return row ? itemFrom(row) : undefined;
 	}
 
+	/** Saves an item; an anonymous one gets its public_id the first time, which it keeps. */
 	saveItem(item: Item): void {
+		const publicId = item.public_id ?? (item.anonymous ? (this.item(item.message_id)?.public_id ?? crypto.randomUUID()) : null);
 		this.sql.exec(
-			`INSERT INTO items (message_id, room_id, author_id, author_name, author_avatar, text, format, embeds, publishers, full_publishers, published_at, updated_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			`INSERT INTO items (message_id, room_id, author_id, author_name, author_avatar, text, format, embeds, publishers, full_publishers, published_at, updated_at, anonymous, public_id)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			 ON CONFLICT (message_id) DO UPDATE SET room_id = excluded.room_id, author_name = excluded.author_name, author_avatar = excluded.author_avatar, text = excluded.text,
-			   format = excluded.format, embeds = excluded.embeds, publishers = excluded.publishers, full_publishers = excluded.full_publishers, updated_at = excluded.updated_at`,
-			item.message_id, item.room_id, item.author_id, item.author_name, item.author_avatar ?? null, item.text, item.format, item.embeds, JSON.stringify(item.publishers), JSON.stringify(item.full_publishers), item.published_at, item.updated_at,
+			   format = excluded.format, embeds = excluded.embeds, publishers = excluded.publishers, full_publishers = excluded.full_publishers, updated_at = excluded.updated_at, anonymous = excluded.anonymous,
+			   public_id = COALESCE(excluded.public_id, items.public_id)`,
+			item.message_id, item.room_id, item.author_id, item.author_name, item.author_avatar ?? null, item.text, item.format, item.embeds, JSON.stringify(item.publishers), JSON.stringify(item.full_publishers), item.published_at, item.updated_at, item.anonymous ? 1 : 0, publicId,
 		);
 	}
+
+	/**
+	 * Deletes the oldest items past the newest `keep`, with their proposals (so a
+	 * later reaction can't publish them again unasked); returns how many went.
+	 * Their announcements' records stay, so deleting a message still takes its
+	 * announcement down.
+	 */
+	pruneItems(keep: number): number {
+		const old = this.sql.exec(`SELECT message_id FROM items ORDER BY published_at DESC, rowid DESC LIMIT -1 OFFSET ?`, keep).toArray().map((row) => String(row.message_id));
+		for (const messageId of old) {
+			this.sql.exec(`DELETE FROM items WHERE message_id = ?`, messageId);
+			this.sql.exec(`DELETE FROM proposals WHERE message_id = ?`, messageId);
+		}
+		return old.length;
+	}
+
 
 	deleteItem(messageId: string): void {
 		this.sql.exec(`DELETE FROM items WHERE message_id = ?`, messageId);
 	}
 
 	latestItems(limit: number): Item[] {
-		return this.sql.exec(`SELECT * FROM items ORDER BY published_at DESC, message_id DESC LIMIT ?`, limit).toArray().map(itemFrom);
+		return this.sql.exec(`SELECT * FROM items ORDER BY published_at DESC, rowid DESC LIMIT ?`, limit).toArray().map(itemFrom);
 	}
 
-	/** The items after one in the feed's order (newest first): the archive's next page. */
-	itemsBefore(publishedAt: number, messageId: string, limit: number): Item[] {
-		return this.sql
-			.exec(`SELECT * FROM items WHERE published_at < ? OR (published_at = ? AND message_id < ?) ORDER BY published_at DESC, message_id DESC LIMIT ?`, publishedAt, publishedAt, messageId, limit)
-			.toArray()
-			.map(itemFrom);
+	/**
+	 * The items after one in the feed's order (newest first): the archive's
+	 * next page. `key` is the item's public key (publicKey): a named item's
+	 * message_id, or an anonymous item's `a-<public_id>`. Items published in
+	 * the same millisecond are ordered by when the bot saved them, never by
+	 * message_id, and a key that names no item there (one unpublished since,
+	 * or made up) pages on from the millisecond alone: so a cursor can't be
+	 * used to guess an anonymous item's message_id.
+	 */
+	itemsBefore(publishedAt: number, key: string, limit: number): Item[] {
+		const anonymous = key.startsWith("a-");
+		const at = this.sql
+			.exec(`SELECT rowid FROM items WHERE published_at = ? AND ${anonymous ? "public_id = ?" : "anonymous = 0 AND message_id = ?"}`, publishedAt, anonymous ? key.slice(2) : key)
+			.toArray()[0];
+		const rows = at
+			? this.sql.exec(`SELECT * FROM items WHERE published_at < ? OR (published_at = ? AND rowid < ?) ORDER BY published_at DESC, rowid DESC LIMIT ?`, publishedAt, publishedAt, Number(at.rowid), limit)
+			: this.sql.exec(`SELECT * FROM items WHERE published_at < ? ORDER BY published_at DESC, rowid DESC LIMIT ?`, publishedAt, limit);
+		return rows.toArray().map(itemFrom);
 	}
 
 	/** Changes on each publish, edit, and unpublish, for the feed's ETag. */
@@ -289,6 +399,49 @@ export class Store {
 
 	deleteAnnouncement(messageId: string): void {
 		this.sql.exec(`DELETE FROM announcements WHERE message_id = ?`, messageId);
+	}
+
+	// Proposals that wait for, or follow, their author's answer (CONSENT).
+
+	proposal(messageId: string): Proposal | undefined {
+		const row = this.sql.exec(`SELECT * FROM proposals WHERE message_id = ?`, messageId).toArray()[0];
+		return row ? proposalFrom(row) : undefined;
+	}
+
+	/** The proposal that a message of the bot's asks about. */
+	proposalByPrompt(promptId: string): Proposal | undefined {
+		const row = this.sql.exec(`SELECT * FROM proposals WHERE prompt_id = ?`, promptId).toArray()[0];
+		return row ? proposalFrom(row) : undefined;
+	}
+
+	/** Proposals whose prompt is not posted yet, as when posting it failed. */
+	unprompted(limit: number): Proposal[] {
+		// Fewest tries first, so a few that always fail don't hold up the rest; after 5, it's given up.
+		return this.sql.exec(`SELECT * FROM proposals WHERE prompt_id IS NULL AND answer = 'pending' AND post_answer = 'none' AND prompt_tries < 5 ORDER BY prompt_tries, created_at LIMIT ?`, limit).toArray().map(proposalFrom);
+	}
+
+	/** Proposals with no answer from their author, on the question or the post, since before `before`, a few at a time. */
+	expiredProposals(before: number, limit = 20): Proposal[] {
+		return this.sql.exec(`SELECT * FROM proposals WHERE answer = 'pending' AND post_answer = 'none' AND created_at < ? ORDER BY created_at LIMIT ?`, before, limit).toArray().map(proposalFrom);
+	}
+
+	saveProposal(proposal: Proposal): void {
+		this.sql.exec(
+			`INSERT INTO proposals (message_id, room_id, author_id, proposer_id, publishers, full_publishers, answer, post_answer, post_anonymous, prompt_id, created_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			 ON CONFLICT (message_id) DO UPDATE SET room_id = excluded.room_id, publishers = excluded.publishers, full_publishers = excluded.full_publishers,
+			   answer = excluded.answer, post_answer = excluded.post_answer, post_anonymous = excluded.post_anonymous, prompt_id = excluded.prompt_id`,
+			proposal.message_id, proposal.room_id, proposal.author_id, proposal.proposer_id, JSON.stringify(proposal.publishers), JSON.stringify(proposal.full_publishers), proposal.answer, proposal.post_answer, proposal.post_anonymous ? 1 : 0, proposal.prompt_id, proposal.created_at,
+		);
+	}
+
+	/** A question that failed to post: tried again later, after the others. */
+	promptFailed(messageId: string): void {
+		this.sql.exec(`UPDATE proposals SET prompt_tries = prompt_tries + 1 WHERE message_id = ?`, messageId);
+	}
+
+	deleteProposal(messageId: string): void {
+		this.sql.exec(`DELETE FROM proposals WHERE message_id = ?`, messageId);
 	}
 
 	// Where the bot last read each public room that it has not joined.

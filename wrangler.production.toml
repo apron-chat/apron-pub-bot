@@ -35,10 +35,14 @@ PUBLISH_EMOJI = "📣"
 # A reaction that publishes only the message's first link, with its preview; "none": off.
 LINK_EMOJI = "🔗"
 CONFIRM_EMOJI = "✅"
+CONSENT = "true"
+ACCEPT_EMOJI = "👍"
+DECLINE_EMOJI = "👎"
+ANONYMOUS_EMOJI = "🥷"
 PUBLISH_ROOMS = ""
 PUBLISH_PRIVATE = "false"
 PUBLISH_ROLES = "admin,mod"
-COMMAND_ROLES = ""
+COMMAND_ROLES = "admin,mod"
 # ANNOUNCE_ROOM (a room_id where the bot posts each message as it publishes it) is set in the
 # Cloudflare dashboard, which keep_vars leaves in place on each deploy.
 # Unset: "<server title> - Published Feed" ("Apron Demo - Published Feed"). keep_vars keeps a
@@ -46,8 +50,11 @@ COMMAND_ROLES = ""
 # FEED_TITLE = "Apron Demo - Published Feed"
 FEED_DESCRIPTION = "Feed of selectively published posts and links from server.apron.chat"
 FEED_MAX_ITEMS = "50"
+FEED_ARCHIVE_MAX_ITEMS = "500"
 FEED_ACCESS = "public"
 ITEM_LINKS = "true"
+# Show room ids in the feed and page, not only room titles.
+ROOM_IDS = "true"
 # Seconds that Cloudflare's cache keeps the public feed and page, so repeat requests skip the
 # bot; it may serve the old feed for that long after a change. 0: off. Custom domains only.
 CACHE_SECONDS = "30"
