@@ -57,7 +57,7 @@ export interface Item {
 	room_id: string;
 	author_id: string;
 	author_name: string | null;
-	/** The author's avatar when the message was published or last edited: an https URL. */
+	/** The author's avatar, from their current user object when it was last seen: an https URL. Only the bot's page shows it. */
 	author_avatar?: string | null;
 	text: string;
 	format: string;

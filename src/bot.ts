@@ -595,10 +595,14 @@ export class PublicistBot {
 				this.store.bumpFeedVersion(this.now());
 				await this.retract(messageId, context);
 			} else if (message.body && this.contentChanged(item, message)) {
-				const updated = { ...item, ...this.itemContent(message), room_id: message.room_id ?? item.room_id, updated_at: this.now() };
+				const updated = { ...item, ...this.itemContent(message, context), room_id: message.room_id ?? item.room_id, updated_at: this.now() };
 				this.store.saveItem(updated);
 				this.store.bumpFeedVersion(this.now());
 				await this.announce(updated, context);
+			} else if (message.body) {
+				// Only the page shows avatars: a new one is saved quietly, without touching the feed or the announcement.
+				const avatar = this.authorAvatar(message, context);
+				if (avatar !== undefined && avatar !== (item.author_avatar ?? null)) this.store.saveItem({ ...item, author_avatar: avatar });
 			}
 		}
 		// A new message that mentions the bot is a command.
@@ -612,22 +616,48 @@ export class PublicistBot {
 		await this.onCommand(message, from, context);
 	}
 
-	/** Whether a snapshot of a published message shows anything other than its item: a call carries a reacted message's snapshot, unchanged. */
+	/** Whether a snapshot of a published message shows anything other than its item: a call carries a reacted message's snapshot, unchanged. The avatar, which only the page shows, is not content. */
 	private contentChanged(item: Item, message: Message): boolean {
 		const content = this.itemContent(message);
-		return content.text !== item.text || content.format !== item.format || content.embeds !== item.embeds || content.author_name !== item.author_name || content.author_avatar !== (item.author_avatar ?? null) || (message.room_id ?? item.room_id) !== item.room_id;
+		return content.text !== item.text || content.format !== item.format || content.embeds !== item.embeds || content.author_name !== item.author_name || (message.room_id ?? item.room_id) !== item.room_id;
 	}
 
-	private itemContent(message: Message): Pick<Item, "text" | "format" | "embeds" | "author_name" | "author_avatar"> {
-		const avatar = safeUrl(message.from.avatar);
+	/** An item's content from a message; with `context`, also the author's avatar where one is known. */
+	private itemContent(message: Message, context?: Context): Pick<Item, "text" | "format" | "embeds" | "author_name" | "author_avatar"> {
+		const avatar = context ? this.authorAvatar(message, context) : undefined;
 		return {
 			text: message.body?.text ?? "",
 			format: message.body?.format === "markdown" ? "markdown" : "plain",
 			embeds: JSON.stringify((message.body?.embeds ?? []).map(({ kind, title, url, og }) => ({ kind, title, url, og }))),
 			author_name: message.from.name ?? null,
-			// Shown on the bot's page: https only, as the server avatar.
-			author_avatar: avatar?.startsWith("https:") ? avatar : null,
+			// Unknown: left out, so the item keeps the one it has.
+			...(avatar !== undefined ? { author_avatar: avatar } : {}),
 		};
+	}
+
+	/**
+	 * The author's avatar for the bot's page, https only (as the server's), or
+	 * null where they have none; undefined where no object here says. A
+	 * message's recorded `from` leaves `avatar` out (§3.3.1); a webhook call's
+	 * `users` and `room_list` members carry the current one.
+	 */
+	private authorAvatar(message: Message, context: Context): string | null | undefined {
+		const raw = context.users.get(message.from.user_id)?.avatar ?? message.from.avatar;
+		if (raw === undefined) return undefined;
+		const url = safeUrl(raw);
+		return url?.startsWith("https:") ? url : null;
+	}
+
+	/** The author's current object, from the call or from the room's members, for their avatar; best effort. */
+	private async lookUpAuthor(message: Message, roomId: string, context: Context): Promise<void> {
+		if (context.users.has(message.from.user_id) || message.from.avatar !== undefined) return;
+		try {
+			const result = await context.session.request<{ users?: User[] }>("room_list", { room_id: roomId, members: true, user_id: message.from.user_id });
+			const user = result.users?.find((entry) => entry.user_id === message.from.user_id);
+			if (user) context.users.set(user.user_id, user);
+		} catch (error) {
+			this.log(`room_list members ${roomId} for an avatar failed: ${error instanceof Error ? error.message : String(error)}`);
+		}
 	}
 
 	private async onReactions(set: ReactionSet, context: Context): Promise<void> {
@@ -693,11 +723,13 @@ export class PublicistBot {
 			this.log(`not publishing ${set.message_id}: the bot's own message`);
 			return;
 		}
-		const content = this.itemContent(message);
-		if (!full && !sharedLink(content.text, JSON.parse(content.embeds) as Embed[])) {
+		const { text, embeds } = this.itemContent(message);
+		if (!full && !sharedLink(text, JSON.parse(embeds) as Embed[])) {
 			this.log(`not publishing ${set.message_id}: no link to share`);
 			return;
 		}
+		await this.lookUpAuthor(message, message.room_id ?? roomId, context);
+		const content = this.itemContent(message, context);
 		const now = this.now();
 		const item: Item = {
 			message_id: set.message_id,

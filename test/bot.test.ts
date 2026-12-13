@@ -602,9 +602,30 @@ describe("landing page", () => {
 		apron.react("alice", message.message_id!, ["📣"]);
 		await bot.tick();
 		expect(store.item(message.message_id!)?.author_avatar).toBe("https://chat.test/avatars/bob.png");
+		// Recorded objects leave the avatar out (§3.3.1): an edit keeps it.
+		apron.edit(message.message_id!, { body: { text: "With a face, edited" } });
+		await bot.tick();
+		expect(store.item(message.message_id!)?.author_avatar).toBe("https://chat.test/avatars/bob.png");
+		// A new avatar alone is saved without touching the feed.
+		const version = store.feedVersion();
+		apron.edit(message.message_id!, { from: { ...message.from, avatar: "https://chat.test/avatars/bob2.png" } });
+		await bot.tick();
+		expect(store.item(message.message_id!)?.author_avatar).toBe("https://chat.test/avatars/bob2.png");
+		expect(store.feedVersion()).toBe(version);
+		// Not https: none.
 		apron.edit(message.message_id!, { from: { ...message.from, avatar: "javascript:alert(1)" } });
 		await bot.tick();
 		expect(store.item(message.message_id!)?.author_avatar).toBeNull();
+	});
+
+	it("adds the avatar column to a store from before it", () => {
+		const sql = memorySql();
+		sql.exec(`CREATE TABLE items (message_id TEXT PRIMARY KEY, room_id TEXT NOT NULL, author_id TEXT NOT NULL, author_name TEXT, text TEXT NOT NULL, format TEXT NOT NULL DEFAULT 'plain', embeds TEXT NOT NULL DEFAULT '[]', publishers TEXT NOT NULL, full_publishers TEXT NOT NULL DEFAULT '[]', published_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`);
+		sql.exec(`INSERT INTO items (message_id, room_id, author_id, text, publishers, published_at, updated_at) VALUES ('1', 'general', 'bob', 'Old', '["alice"]', 1, 1)`);
+		const store = new Store(sql);
+		expect(store.item("1")?.author_avatar).toBeNull();
+		store.saveItem({ ...store.item("1")!, author_avatar: "https://chat.test/a.png" });
+		expect(new Store(sql).item("1")?.author_avatar).toBe("https://chat.test/a.png");
 	});
 
 	it("shows a private feed's items only with a key", async () => {

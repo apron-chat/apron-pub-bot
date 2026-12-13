@@ -46,13 +46,13 @@ header .subscribe{color:var(--ink);font-size:14px}
 code{font:13px ui-monospace,SFMono-Regular,Menlo,monospace}
 .card{background:var(--bg-100);border:1px solid var(--line);border-radius:16px;padding:14px 16px 10px;margin-bottom:14px}
 .top{display:flex;gap:10px;align-items:center;margin-bottom:8px}
-.av{width:40px;height:40px;border-radius:50%;flex:none;display:grid;place-items:center;font-size:14px;font-weight:600;object-fit:cover}
+.av{width:40px;height:40px;border-radius:50%;flex:none;display:grid;place-items:center;font-size:14px;font-weight:600;object-fit:cover;background:var(--bg-300)}
 .c0{background:var(--c0b);color:var(--c0f)}.c1{background:var(--c1b);color:var(--c1f)}.c2{background:var(--c2b);color:var(--c2f)}.c3{background:var(--c3b);color:var(--c3f)}.c4{background:var(--c4b);color:var(--c4f)}
 .who{flex:1;min-width:0;line-height:18px}
 .name{display:block;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .handle{display:block;font-size:13px;color:var(--ink-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.meta{text-align:right;line-height:18px;flex:none}
-.chip{display:inline-block;font-size:12px;line-height:20px;color:var(--ink-muted);background:var(--bg-300);border-radius:99px;padding:0 8px;max-width:12rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:bottom}
+.meta{text-align:right;line-height:18px;flex:0 1 auto;min-width:0;max-width:45%}
+.chip{display:inline-block;font-size:12px;line-height:20px;color:var(--ink-muted);background:var(--bg-300);border-radius:99px;padding:0 8px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:bottom}
 .time{display:block;font-size:12px;color:var(--ink-muted)}
 .text{overflow-wrap:anywhere}
 .text>:first-child{margin-top:0}.text p{margin:0 0 6px}.text ul,.text ol{margin:2px 0 6px;padding-left:22px}
@@ -75,9 +75,10 @@ footer{margin-top:2.5rem;text-align:center;color:var(--ink-muted);font-size:13px
 
 /** Up to two initials of a name, for an author without an avatar. */
 function initials(name: string): string {
-	const words = name.replace(/[^\p{L}\p{N}\s]/gu, " ").trim().split(/\s+/).filter(Boolean);
+	const words = name.replace(/[^\p{L}\p{M}\p{N}\s]/gu, " ").trim().split(/\s+/).filter(Boolean);
 	const letters = words.length > 1 ? [words[0], words[words.length - 1]] : words;
-	return letters.map((word) => [...word][0]).join("").toUpperCase() || "?";
+	// The first letter, uppercased, and one character of that: "ß" stays one letter.
+	return letters.map((word) => [...[...word][0].toUpperCase()][0]).join("") || "?";
 }
 
 /** One of five avatar colors, the same for a user every time. */
@@ -113,7 +114,8 @@ function embedsHtml(embeds: readonly Embed[]): string {
 
 function card(meta: FeedMeta, item: Item, room: RoomInfo | undefined): string {
 	const view = itemView(meta, item, room);
-	const name = item.author_name ?? item.author_id;
+	// An empty name shows as the user_id (§3.3.1).
+	const name = item.author_name || item.author_id;
 	const avatar = item.author_avatar && safeUrl(item.author_avatar);
 	const face = avatar?.startsWith("https:")
 		? `<img class="av" src="${escapeHtml(avatar)}" alt="">`
