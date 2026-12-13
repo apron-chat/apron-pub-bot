@@ -49,7 +49,7 @@ FEED_ACCESS = "public"
 ITEM_LINKS = "true"
 # Seconds that Cloudflare's cache keeps the public feed and page, so repeat requests skip the
 # bot; it may serve the old feed for that long after a change. 0: off. Custom domains only.
-CACHE_SECONDS = "120"
+CACHE_SECONDS = "30"
 FEEDS = ""
 POLL_MIN_MINUTES = "60"
 POLL_MAX_MINUTES = "1440"

@@ -185,7 +185,7 @@ export function loadConfig(env: Env): Config {
 		feedTitle: env.FEED_TITLE?.trim() || undefined,
 		feedDescription: env.FEED_DESCRIPTION?.trim() || undefined,
 		feedMaxItems: integer(env.FEED_MAX_ITEMS, 50, 1, 500),
-		cacheSeconds: integer(env.CACHE_SECONDS, 120, 0, 3600),
+		cacheSeconds: integer(env.CACHE_SECONDS, 30, 0, 3600),
 		feedAccess: access,
 		feedKeys,
 		itemLinks,
