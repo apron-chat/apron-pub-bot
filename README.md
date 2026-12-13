@@ -181,7 +181,7 @@ It reads RSS 2.0, RSS 1.0, Atom, and JSON Feed.
 
 ## Commands
 
-Mention the bot:
+Mention the bot, then the command, as in `@bot help`. The bot doesn't answer other mentions, such as `ask @bot for help`.
 
 | Command | What it does |
 |---|---|
@@ -189,7 +189,7 @@ Mention the bot:
 | `feed remove <url or number> [#room]` | Stop posting a feed |
 | `feed list [#room]` | List the feeds posted in a room |
 | `feed url` | Say where the bot's own feed is |
-| `help`, or anything else | Reply with help: the feed's URL, the reactions, who may use them, the announce room, and these commands |
+| `help`, or a `feed` command it can't read | Reply with help: the feed's URL, the reactions, who may use them, the announce room, and these commands |
 
 `COMMAND_ROLES` (`admin,mod` unless set) limits who may add and remove feeds. Anyone may list them.
 

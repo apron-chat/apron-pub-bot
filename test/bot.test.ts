@@ -734,7 +734,9 @@ describe("feed commands and polling", () => {
 		expect(await ask("bob", "@pub feed add https://blog.test/feed.xml")).toContain("You can't change my feeds: that's for people with the role `admin` or `mod`.");
 		expect(await ask("alice", "@pub feed add https://blog.test/missing.xml")).toContain("I could not read that feed: HTTP 404");
 		expect(await ask("alice", "@pub feed add http://blog.test/feed.xml")).toContain("must start with https://");
-		expect(await ask("bob", "@pub hello")).toContain("React 📣 to publish");
+		expect(await ask("bob", "@pub help")).toContain("React 📣 to publish");
+		const talk = apron.post("bob", "general", { text: "Now that we have @pub, we can set up a feed here", mentions: ["pub"] });
+		expect(apron.runResponse(await (await bot.handleWebhook(await apron.recordsCall({ messages: [talk] }))).text())).toEqual([]);
 	});
 
 	it("keeps following a FEEDS entry that moved permanently, and merges a moved feed into one already followed", async () => {

@@ -10,25 +10,32 @@ export type Command =
 	| { kind: "feed_remove"; target: string; roomId?: string }
 	| { kind: "feed_list"; roomId?: string }
 	| { kind: "published" }
-	| { kind: "help" };
+	| { kind: "help" }
+	| { kind: "none" };
 
 /**
- * Removes the mentions of the bot (`@id`, protocol Appendix A.3) and reads
- * the rest as a command. Returns help for anything else, so a mention is
- * always answered.
+ * Reads the command that follows a mention of the bot (`@id`, protocol
+ * Appendix A.3). A command word with arguments it can't use gets help; a
+ * mention with no command after it gets none, so talk about the bot is left
+ * alone.
  */
 export function parseCommand(text: string, botId: string): Command {
 	const mention = `@${botId}`;
-	const words = text
-		.trim()
-		.split(/\s+/)
-		// Mentions of the bot are whole words, perhaps with a colon or comma after them.
-		.filter((word) => word && word.replace(/[:,]$/, "") !== mention)
+	// Mentions of the bot are whole words, perhaps with a colon or comma after them.
+	const isMention = (word: string) => word.replace(/[:,]$/, "") === mention;
+	const all = text.trim().split(/\s+/).filter(Boolean);
+	// A command follows a mention of the bot ("@pub help", "hey @pub: feed list"). Any other
+	// mention, such as "now that we have @pub, we can set up a feed" or "help @pub", is talk
+	// about the bot: it gets no reply.
+	const keyword = (word: string | undefined) => word !== undefined && KEYWORDS.has(word.toLowerCase().replace(/[?!.:,]+$/, ""));
+	const start = all.findIndex((word, index) => !isMention(word) && keyword(word) && index > 0 && isMention(all[index - 1]));
+	if (start < 0) return { kind: "none" };
+	const words = all
+		.slice(start)
+		.filter((word) => !isMention(word))
 		// Clients may wrap a URL in <…> or backticks.
 		.map((word) => word.replace(/^[<`]+|[>`]+$/g, ""));
-	// Skip words before the command, such as "hey" or a colon after the mention.
-	const start = words.findIndex((word) => KEYWORDS.has(word.toLowerCase()));
-	const [first, second, ...rest] = words.slice(Math.max(0, start)).map((word, index) => (index < 2 ? word.toLowerCase() : word));
+	const [first, second, ...rest] = words.map((word, index) => (index < 2 ? word.toLowerCase().replace(/[?!.:,]+$/, "") : word));
 	const room = (args: string[]) => args.find((word) => word.startsWith("#") && word.length > 1)?.slice(1);
 	const plain = (args: string[]) => args.filter((word) => !(word.startsWith("#") && word.length > 1));
 	if (first === "feed" || first === "feeds") {

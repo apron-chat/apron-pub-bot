@@ -1109,6 +1109,7 @@ export class PublicistBot {
 
 	private async onCommand(message: Message, from: User, context: Context): Promise<void> {
 		const command = parseCommand(message.body?.text ?? "", context.self.user_id);
+		if (command.kind === "none") return;
 		const roomId = message.room_id ?? "";
 		let reply: string;
 		try {
@@ -1124,7 +1125,7 @@ export class PublicistBot {
 		});
 	}
 
-	private async runCommand(command: Command, roomId: string, from: User, context: Context): Promise<string> {
+	private async runCommand(command: Exclude<Command, { kind: "none" }>, roomId: string, from: User, context: Context): Promise<string> {
 		if (command.kind === "help") {
 			const publicUrl = this.publicUrl();
 			return helpText({
