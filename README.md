@@ -23,9 +23,11 @@ The bot is a webhook bot, as in Apron's [bot recipe](https://github.com/shazow/a
 - The server calls the webhook for mentions, and for reactions with the trigger `reactions`.
   Where the server offers [`ext:push_filters`](https://github.com/shazow/apron/blob/main/extensions/ext_push_filters.md),
   as apron-server-cloudflare and apron-server-go do, the bot asks only for changes to the
-  publish emoji, in every public room too (`all_public_rooms`), so publishing is immediate
-  without joining rooms. A server that refuses `all_public_rooms` gets the emoji filter alone,
-  for the bot's rooms. On a server without `reactions`, the bot asks for `records`, every
+  publish emoji and 🥷, in every public room too (`all_public_rooms`), so publishing is immediate
+  without joining rooms, and for the consent answers on its own messages only
+  (`emojis_on_mine`). A server without `emojis_on_mine` gets the publish emoji alone, and the
+  answers come with the next run's history. A server that refuses `all_public_rooms` gets the
+  emoji filters alone, for the bot's rooms. On a server without `reactions`, the bot asks for `records`, every
   record of its rooms. The bot checks each call's Ed25519 signature, answers the endpoint
   verification, and answers in the response where it can.
 - Each cron run also lists the rooms, and reads `history` only where a room's log moved past
@@ -51,10 +53,42 @@ The feed's title, description, and image come from the server (its `title`, `des
 ### Publishing
 
 - Anyone in a room may publish by reacting, unless `PUBLISH_ROLES` limits it. The bot ignores the publish reactions of everyone else, and of bots.
+- A role list (`PUBLISH_ROLES`, `COMMAND_ROLES`) lets in the holders of any one of its roles, or
+  anyone when it lists none, and keeps out the holders of each `!role`. `guest` also matches a
+  guest's `user_id` (`guest_<n>`), since servers give guests no role, so `!guest,!bot` is anyone
+  but guests and bots. A bot whose roles the bot knows is kept out whatever the list says;
+  `!bot` makes sure, by reading the roles of each person who reacts. The bot reads roles only
+  where the list needs them: `!guest` alone doesn't.
 - `PUBLISH_EMOJI` (📣) publishes the full post. `LINK_EMOJI` (🔗) publishes only the first link
   in the message, with the preview that the server fetched for it. A message without a link is
   not published that way. While anyone's reactions hold 📣, the item is the full post; once
   only 🔗 remains, it is the link again.
+- Someone else's message is published only with its author's consent (`CONSENT`, on by
+  default). The bot replies to the message, mentioning its author:
+
+  > @foo Your post was proposed for publishing via #news by @bar. React with 👍 to accept, 👎
+  > to decline, 🥷 to post the content anonymously.
+
+  Only the author's reactions to that reply count. 👍 publishes it, 🥷 publishes it anonymously,
+  and 👎 or no answer
+  keeps it out. The author can change their answer at any time, and the feed follows. With
+  several, 👎 wins over 🥷, and 🥷 over 👍. The author's reactions on the post itself answer
+  too, kept apart from those on the question: their own 📣/🔗 is yes, 👎 is no, and 🥷 hides
+  their name. A no on either wins; else a yes on either publishes, without their name where
+  either holds 🥷.
+  The reply names `ANNOUNCE_ROOM` where it is set, else the feed's title. A message of a bot,
+  which cannot answer, and a message that its author reacted to themselves are published at
+  once. When nobody wants the message published any more, or it is deleted, the bot deletes
+  its question, but it keeps a 👎: asking again doesn't ask the author again. A question left
+  unanswered for 7 days ends, and goes. A question someone deletes ends a proposal still
+  waiting, and a new publish reaction asks again; an answer already given stays.
+- Reacting 🥷 and then 📣 or 🔗 to your own message publishes it without your name. React 🥷
+  first: feed readers may fetch the named version in between, and keep it. Adding or removing
+  🥷 on your published post later hides or shows your name again; the announcement is posted
+  anew rather than edited.
+- Your own post is yours to take back, whoever else reacted: taking your 📣/🔗 off, or reacting
+  👎 to it, unpublishes it. A 👎 holds until your own 📣 or 🔗 (without 👎) asks for it again.
+  👎 on a post doesn't call the webhook, so it takes effect on the bot's next run.
 - A message stays published while at least one person's reactions hold either emoji.
 - Edits to a published message update its feed item, and deleting the message removes it.
 - Private rooms and their threads never publish unless `PUBLISH_PRIVATE` is on.
@@ -76,7 +110,9 @@ keeps every published message, however many the feed shows; only unpublishing, o
 message, removes one. The feed links to older pages
 ([RFC 5005](https://www.rfc-editor.org/rfc/rfc5005#section-3) paged feed, `<atom:link rel="next">`),
 `GET /archive.xml?before=…`, each of `FEED_MAX_ITEMS` items, back to the first. A private feed's
-key in the query carries on to the next page.
+key in the query carries on to the next page. With `FEED_ARCHIVE_MAX_ITEMS`, the bot keeps only
+that many items, and deletes the oldest past it; their messages keep the bot's reaction and
+announcement.
 
 A full post's item has the message as HTML (Markdown rendered, raw HTML shown as text), with a
 title from its first line, and links to the message. Its embeds follow the text: an uploaded
@@ -101,7 +137,14 @@ the same.
 
 Item links open the message with any Apron client
 (`https://link.apron.chat/#server=…&room=…&message=…`). With `ITEM_LINKS` off, the feed leaves
-out the links to messages and the server's address.
+out the links to messages and the server's address. With `ROOM_IDS` off, the feed and page show
+rooms by their titles only, and leave out a room that has none; a link to a message needs its
+room, so item links then open only the server (`https://link.apron.chat/#server=…`).
+
+An anonymous item says only which server it is from: no author (name, avatar or handle), no room,
+no link to the post (item links open only the server), and no message_id. Its guid and the archive's paging use a random id in
+place of the message_id, which is when the message was posted, to the millisecond, and its time is
+when it was published, not posted. The announcement in `ANNOUNCE_ROOM` leaves out the same.
 
 ### Private feeds
 
@@ -147,7 +190,7 @@ It reads RSS 2.0, RSS 1.0, Atom, and JSON Feed.
 
 ## Commands
 
-Mention the bot:
+Start a message with the bot's mention, then the command, as in `@bot help`. The bot doesn't answer any other message.
 
 | Command | What it does |
 |---|---|
@@ -155,9 +198,9 @@ Mention the bot:
 | `feed remove <url or number> [#room]` | Stop posting a feed |
 | `feed list [#room]` | List the feeds posted in a room |
 | `feed url` | Say where the bot's own feed is |
-| `help`, or anything else | Reply with help: the feed's URL, the reactions, who may use them, the announce room, and these commands |
+| `help`, or a `feed` command it can't read | Reply with help: the feed's URL, the reactions, who may use them, the announce room, and these commands |
 
-`PUBLISH_ROLES` (or `COMMAND_ROLES`, when set) limits who may add and remove feeds. Anyone may list them.
+`COMMAND_ROLES` (`admin,mod` unless set) limits who may add and remove feeds. Anyone may list them.
 
 ## Setup
 
@@ -201,17 +244,23 @@ For a custom emoji, add it to the server first (with `ext:emoji`, such as
 | `PUBLISH_EMOJI` | `📣` | The reaction that publishes the full post; an emoji or a custom emoji key |
 | `LINK_EMOJI` | `🔗` | The reaction that publishes only the post's first link, with its preview; `none`: off |
 | `CONFIRM_EMOJI` | `✅` | The bot's reaction on published messages |
+| `CONSENT` | `true` | Ask a message's author before publishing it for someone else; `false`: publish at once |
+| `ACCEPT_EMOJI` | `👍` | The author's answer that publishes their message |
+| `DECLINE_EMOJI` | `👎` | The author's answer that keeps their message out |
+| `ANONYMOUS_EMOJI` | `🥷` | The author's answer that publishes their message without their name |
 | `ANNOUNCE_ROOM` | | A `room_id` where the bot posts each message that it publishes, edits that post when the message is edited, and deletes it when the message is unpublished |
 | `PUBLISH_ROOMS` | any | Comma-separated `room_id`s to publish from and read (threads follow their room) |
 | `PUBLISH_PRIVATE` | `false` | Allow publishing from private rooms |
-| `PUBLISH_ROLES` | anyone | Comma-separated roles, one of which a person needs to publish, and to add or remove feeds. The bot ignores everyone else's publish reactions |
-| `COMMAND_ROLES` | `PUBLISH_ROLES` | Other roles for adding and removing feeds, when they differ |
+| `PUBLISH_ROLES` | anyone | A role list (above) of who may publish, such as `admin,mod` or `!guest,!bot`. The bot ignores everyone else's publish reactions |
+| `COMMAND_ROLES` | `admin,mod` | A role list of who may add and remove feeds; `!bot` lets in anyone |
 | `FEED_TITLE` | the server's title | The feed's title; without one from the server either, its host |
 | `FEED_DESCRIPTION` | the server's description | The feed's description; without one from the server either, `Messages picked for publishing on <title>` |
-| `FEED_MAX_ITEMS` | `50` | Items in the feed |
+| `FEED_MAX_ITEMS` | `50` | Items in the feed, and in each archive page |
+| `FEED_ARCHIVE_MAX_ITEMS` | all | Items kept at most; the oldest past it are deleted |
 | `FEED_ACCESS` | `public` | `public`, or `private` with `FEED_KEYS` |
 | `FEED_KEYS` | | Secret: `name=key` pairs; keys of at least 16 characters from `A-Za-z0-9_-` |
 | `ITEM_LINKS` | `true` | Link items to the message, with the server's address |
+| `ROOM_IDS` | `true` | Show room ids in the feed and page, not only room titles; off, item links open only the server |
 | `CACHE_SECONDS` | `30` | Seconds (at most 3600) that Cloudflare's cache keeps the public feed, archive pages and `/` (custom domains only), so repeat requests skip the bot. Browsers may keep a copy as long again, so a change can take up to twice that to show. `0`: off. Requests with a key or Basic credentials are never cached |
 | `FEEDS` | | JSON list of feeds from configuration: `[{"url": "…", "room_id": "…"}]` |
 | `POLL_MIN_MINUTES` | `60` | Shortest time between fetches of one feed (at least 15) |
