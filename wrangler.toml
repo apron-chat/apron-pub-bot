@@ -48,7 +48,8 @@ ANONYMOUS_EMOJI = "🥷"
 PUBLISH_ROOMS = ""
 PUBLISH_PRIVATE = "false"
 # Comma-separated roles that may publish, and add or remove feeds; empty: anyone but bots.
-# Reactions and commands from anyone else are ignored.
+# "!role" keeps its holders out; "!guest" also keeps out guests, so "!guest,!bot" is anyone but
+# guests and bots. Reactions and commands from anyone else are ignored.
 PUBLISH_ROLES = ""
 # Set only to give feed commands to other roles than PUBLISH_ROLES.
 COMMAND_ROLES = ""
@@ -60,6 +61,8 @@ ANNOUNCE_ROOM = ""
 FEED_TITLE = ""
 FEED_DESCRIPTION = ""
 FEED_MAX_ITEMS = "50"
+# Items kept at most, past which the oldest are deleted; empty: all.
+FEED_ARCHIVE_MAX_ITEMS = "500"
 # "public", or "private" with the FEED_KEYS secret (name=key pairs).
 FEED_ACCESS = "public"
 ITEM_LINKS = "true"

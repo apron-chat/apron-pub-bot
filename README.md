@@ -53,6 +53,11 @@ The feed's title, description, and image come from the server (its `title`, `des
 ### Publishing
 
 - Anyone in a room may publish by reacting, unless `PUBLISH_ROLES` limits it. The bot ignores the publish reactions of everyone else, and of bots.
+- A role list (`PUBLISH_ROLES`, `COMMAND_ROLES`) lets in the holders of any one of its roles, or
+  anyone when it lists none, and keeps out the holders of each `!role`. `guest` also matches a
+  guest's `user_id` (`guest_<n>`), since servers give guests no role, so `!guest,!bot` is anyone
+  but guests and bots. Bots are kept out whatever the list says. The bot reads a person's roles
+  only where the list needs them: `!guest` and `!bot` alone don't.
 - `PUBLISH_EMOJI` (📣) publishes the full post. `LINK_EMOJI` (🔗) publishes only the first link
   in the message, with the preview that the server fetched for it. A message without a link is
   not published that way. While anyone's reactions hold 📣, the item is the full post; once
@@ -96,7 +101,9 @@ keeps every published message, however many the feed shows; only unpublishing, o
 message, removes one. The feed links to older pages
 ([RFC 5005](https://www.rfc-editor.org/rfc/rfc5005#section-3) paged feed, `<atom:link rel="next">`),
 `GET /archive.xml?before=…`, each of `FEED_MAX_ITEMS` items, back to the first. A private feed's
-key in the query carries on to the next page.
+key in the query carries on to the next page. With `FEED_ARCHIVE_MAX_ITEMS`, the bot keeps only
+that many items, and deletes the oldest past it; their messages keep the bot's reaction and
+announcement.
 
 A full post's item has the message as HTML (Markdown rendered, raw HTML shown as text), with a
 title from its first line, and links to the message. Its embeds follow the text: an uploaded
@@ -235,11 +242,12 @@ For a custom emoji, add it to the server first (with `ext:emoji`, such as
 | `ANNOUNCE_ROOM` | | A `room_id` where the bot posts each message that it publishes, edits that post when the message is edited, and deletes it when the message is unpublished |
 | `PUBLISH_ROOMS` | any | Comma-separated `room_id`s to publish from and read (threads follow their room) |
 | `PUBLISH_PRIVATE` | `false` | Allow publishing from private rooms |
-| `PUBLISH_ROLES` | anyone | Comma-separated roles, one of which a person needs to publish, and to add or remove feeds. The bot ignores everyone else's publish reactions |
-| `COMMAND_ROLES` | `PUBLISH_ROLES` | Other roles for adding and removing feeds, when they differ |
+| `PUBLISH_ROLES` | anyone | A role list (above) of who may publish, and add or remove feeds, such as `admin,mod` or `!guest,!bot`. The bot ignores everyone else's publish reactions |
+| `COMMAND_ROLES` | `PUBLISH_ROLES` | A role list of who may add and remove feeds, when it differs |
 | `FEED_TITLE` | the server's title | The feed's title; without one from the server either, its host |
 | `FEED_DESCRIPTION` | the server's description | The feed's description; without one from the server either, `Messages picked for publishing on <title>` |
-| `FEED_MAX_ITEMS` | `50` | Items in the feed |
+| `FEED_MAX_ITEMS` | `50` | Items in the feed, and in each archive page |
+| `FEED_ARCHIVE_MAX_ITEMS` | all | Items kept at most; the oldest past it are deleted |
 | `FEED_ACCESS` | `public` | `public`, or `private` with `FEED_KEYS` |
 | `FEED_KEYS` | | Secret: `name=key` pairs; keys of at least 16 characters from `A-Za-z0-9_-` |
 | `ITEM_LINKS` | `true` | Link items to the message, with the server's address |

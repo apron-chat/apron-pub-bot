@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { formatEntry } from "../src/bot.ts";
-import { helpText, parseCommand } from "../src/commands.ts";
+import { helpText, parseCommand, who } from "../src/commands.ts";
 import { loadConfig, serverAddress } from "../src/config.ts";
 import { parseFeed } from "../src/rss/parse.ts";
 import { nextPoll, pollFeed, type PollState } from "../src/rss/poll.ts";
@@ -136,6 +136,18 @@ describe("commands", () => {
 });
 
 describe("config", () => {
+	it("reads role lists with !role exclusions, and says who they let in", () => {
+		const env = { BOT: undefined as never, APRON_SERVER: "chat.test", BOT_TOKEN: "t" };
+		expect(loadConfig({ ...env, PUBLISH_ROLES: "!guest, !bot" }).publishRoles).toEqual(["!guest", "!bot"]);
+		expect(() => loadConfig({ ...env, PUBLISH_ROLES: "admin,!" })).toThrow("PUBLISH_ROLES");
+		expect(who([])).toBe("anyone");
+		expect(who(["!guest", "!bot"])).toBe("anyone but guests");
+		expect(who(["admin", "mod", "!muted"])).toBe("people with the role `admin` or `mod` but people with the role `muted`");
+		expect(who(["!guest", "!muted"])).toBe("anyone but guests and people with the role `muted`");
+		expect(loadConfig(env).archiveMaxItems).toBeUndefined();
+		expect(loadConfig({ ...env, FEED_ARCHIVE_MAX_ITEMS: "500" }).archiveMaxItems).toBe(500);
+	});
+
 	it("asks for consent by default, with answers that differ", () => {
 		const env = { BOT: undefined as never, APRON_SERVER: "chat.test", BOT_TOKEN: "t" };
 		expect(loadConfig(env)).toMatchObject({ consent: true, acceptEmoji: "👍", declineEmoji: "👎", anonymousEmoji: "🥷" });

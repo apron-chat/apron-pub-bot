@@ -731,7 +731,7 @@ describe("feed commands and polling", () => {
 			const [reply] = apron.runResponse(await (await bot.handleWebhook(await apron.recordsCall({ messages: [message] }))).text());
 			return (reply as any).params.body.text as string;
 		};
-		expect(await ask("bob", "@pub feed add https://blog.test/feed.xml")).toContain("Only people with the role `admin`");
+		expect(await ask("bob", "@pub feed add https://blog.test/feed.xml")).toContain("You can't change my feeds: that's for people with the role `admin`.");
 		expect(await ask("alice", "@pub feed add https://blog.test/missing.xml")).toContain("I could not read that feed: HTTP 404");
 		expect(await ask("alice", "@pub feed add http://blog.test/feed.xml")).toContain("must start with https://");
 		expect(await ask("bob", "@pub hello")).toContain("React 📣 to publish");
@@ -1022,5 +1022,56 @@ describe("what the feed shows of rooms and posts", () => {
 		expect(page).not.toContain("untitled");
 		expect(page).toContain("Open the server ↗");
 		expect(page).not.toContain("room=");
+	});
+});
+
+describe("role lists", () => {
+	it("keeps guests out with !guest, by their user_id, without reading anyone's roles", async () => {
+		const { apron, store, bot } = await setup({ PUBLISH_ROLES: "!guest,!bot" });
+		apron.addUser({ user_id: "guest_7", name: "Guest 7" }, "guest-token");
+		apron.rooms.get("general")!.members.add("guest_7");
+		const first = apron.post("bob", "general", { text: "Picked by a guest" });
+		const second = apron.post("bob", "general", { text: "Picked by Bob" });
+		apron.react("guest_7", first.message_id!, ["📣"]);
+		apron.react("bob", second.message_id!, ["📣"]);
+		await bot.tick();
+		expect(store.item(first.message_id!)).toBeUndefined();
+		expect(store.item(second.message_id!)).toBeDefined();
+		// No member listing for roles: only the published author's, for their avatar.
+		expect(apron.sentBy("room_list").filter((frame) => frame.params.members).map((frame) => frame.params.user_id)).toEqual(["bob"]);
+	});
+
+	it("keeps out the holders of a !role, and needs one of the roles listed", async () => {
+		const { apron, store, bot } = await setup({ PUBLISH_ROLES: "admin,mod,!muted" });
+		apron.addUser({ user_id: "carol", name: "Carol", roles: ["mod", "muted"] }, "carol-token");
+		apron.rooms.get("general")!.members.add("carol");
+		const one = apron.post("bob", "general", { text: "Carol's pick" });
+		const two = apron.post("bob", "general", { text: "Bob's pick" });
+		apron.react("carol", one.message_id!, ["📣"]);
+		apron.react("bob", two.message_id!, ["📣"]);
+		await bot.tick();
+		expect(store.item(one.message_id!)).toBeUndefined();
+		expect(store.item(two.message_id!)).toBeUndefined();
+	});
+});
+
+describe("FEED_ARCHIVE_MAX_ITEMS", () => {
+	it("deletes the oldest items past it, and keeps every item without it", async () => {
+		const { apron, store, bot } = await setup({ FEED_ARCHIVE_MAX_ITEMS: "2" });
+		const ids: string[] = [];
+		for (const text of ["One", "Two", "Three"]) {
+			const message = apron.post("alice", "general", { text });
+			apron.react("alice", message.message_id!, ["📣"]);
+			await bot.tick();
+			ids.push(message.message_id!);
+		}
+		expect(ids.map((id) => Boolean(store.item(id)))).toEqual([false, true, true]);
+		const { apron: other, store: all, bot: keeper } = await setup();
+		for (const text of ["One", "Two", "Three"]) {
+			const message = other.post("alice", "general", { text });
+			other.react("alice", message.message_id!, ["📣"]);
+			await keeper.tick();
+		}
+		expect(all.latestItems(10)).toHaveLength(3);
 	});
 });

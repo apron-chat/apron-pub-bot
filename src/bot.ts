@@ -23,7 +23,7 @@
  */
 
 import { ApronError, hasEmoji, type Embed, sameAddress, logIdAfter, nextLogId, type HistoryResult, type Message, type ReactionSet, type Records, type Room, type ServerFrame, type SocketFactory, type User, type WebhookParams } from "./apron.ts";
-import { helpText, parseCommand, type Command } from "./commands.ts";
+import { helpText, parseCommand, who, type Command } from "./commands.ts";
 import { DEFAULT_BOT_NAME, isPublicOrigin, type Config } from "./config.ts";
 import { feedRequest, pollFeed, type PollOutcome } from "./rss/poll.ts";
 import { ANONYMOUS_NAME, bodyHtml, isFullItem, messageLink, publicKey, renderFeed, sharedLink, type FeedMeta } from "./rss/render.ts";
@@ -922,6 +922,9 @@ export class PublicistBot {
 			anonymous,
 		};
 		this.store.saveItem(item);
+		// FEED_ARCHIVE_MAX_ITEMS: the oldest items past it go. Their messages keep the bot's reaction and announcement, as chat history.
+		const pruned = this.config.archiveMaxItems ? this.store.pruneItems(this.config.archiveMaxItems) : 0;
+		if (pruned) this.log(`FEED_ARCHIVE_MAX_ITEMS: deleted the ${pruned} oldest items`);
 		this.store.bumpFeedVersion(now);
 		context.session.send({ method: "reactions", id: `pub-${messageId}-${logId}`, params: { message_id: messageId, emojis: [this.config.confirmEmoji] } });
 		await this.announce(item, context);
@@ -1029,12 +1032,22 @@ export class PublicistBot {
 		}
 	}
 
-	/** Whether a user has one of `roles`; any user when `roles` is empty. Bots never do. */
+	/**
+	 * Whether a user passes a role list (config.ts parseRoles): one of its
+	 * roles, if it lists any, and none of its `!role`s. `!guest` also keeps
+	 * out a guest's user_id. Bots never pass. The user's current roles are
+	 * read only where the list needs them: `!guest` and `!bot` alone do not.
+	 */
 	private async hasRole(roles: readonly string[], from: User, roomId: string, context: Context): Promise<boolean> {
-		const user = roles.length ? await this.currentUser(from, roomId, context) : context.users.get(from.user_id) ?? from;
+		const allowed = roles.filter((role) => !role.startsWith("!"));
+		const denied = roles.filter((role) => role.startsWith("!")).map((role) => role.slice(1));
+		if (denied.includes("guest") && /^guest_/.test(from.user_id)) return false;
+		const needsRoles = allowed.length > 0 || denied.some((role) => role !== "guest" && role !== "bot");
+		const user = needsRoles ? await this.currentUser(from, roomId, context) : context.users.get(from.user_id) ?? from;
 		const userRoles = user.roles ?? [];
 		if (userRoles.includes("bot")) return false;
-		return !roles.length || roles.some((role) => userRoles.includes(role));
+		if (denied.some((role) => userRoles.includes(role))) return false;
+		return !allowed.length || allowed.some((role) => userRoles.includes(role));
 	}
 
 	/** Whether a user is a bot, by their current object's roles. */
@@ -1142,7 +1155,7 @@ export class PublicistBot {
 			if (!feeds.length) return `I post no feeds in #${target}.`;
 			return [`Feeds that I post in #${target}:`, ...feeds.map((feed, index) => `${index + 1}. ${this.describeFeed(feed)}`)].join("\n");
 		}
-		if (!(await this.hasRole(this.config.commandRoles, from, roomId, context))) return `Only people with the role ${this.config.commandRoles.map((role) => `\`${role}\``).join(" or ")} can change my feeds.`;
+		if (!(await this.hasRole(this.config.commandRoles, from, roomId, context))) return `You can't change my feeds: that's for ${who(this.config.commandRoles)}.`;
 		if (command.kind === "feed_remove") {
 			const feeds = this.store.feeds(target);
 			const index = /^\d+$/.test(command.target) ? Number(command.target) - 1 : -1;

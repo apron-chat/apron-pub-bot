@@ -33,6 +33,8 @@ export interface Env {
 	FEED_TITLE?: string;
 	FEED_DESCRIPTION?: string;
 	FEED_MAX_ITEMS?: string;
+	/** Items that the bot keeps at most, past which the oldest are deleted; unset: all. */
+	FEED_ARCHIVE_MAX_ITEMS?: string;
 	FEED_ACCESS?: string;
 	/** Secret: `name=key` pairs for a private feed. */
 	FEED_KEYS?: string;
@@ -90,6 +92,8 @@ export interface Config {
 	feedTitle?: string;
 	feedDescription?: string;
 	feedMaxItems: number;
+	/** Items kept at most; the oldest past it are deleted. Absent: every item is kept. */
+	archiveMaxItems?: number;
 	/** Seconds that the edge cache keeps public feed pages and `/`; 0: off. */
 	cacheSeconds: number;
 	feedAccess: FeedAccess;
@@ -110,6 +114,18 @@ export const DEFAULT_USER_AGENT = "ApronPublicistBot/0.1 (+https://github.com/ap
 
 function list(raw: string | undefined): string[] {
 	return (raw ?? "").split(/[\s,]+/).map((entry) => entry.trim()).filter(Boolean);
+}
+
+/**
+ * A role list (PUBLISH_ROLES, COMMAND_ROLES): roles that let someone in, any
+ * one of them, and `!role`s that keep their holders out. Empty: anyone.
+ * `guest` also matches a guest's user_id, `guest_<n>` (protocol §3.2), as
+ * servers give guests no role. Bots are kept out whatever the list says.
+ */
+export function parseRoles(name: string, raw: string | undefined): string[] {
+	const roles = list(raw);
+	for (const role of roles) if (role === "!" || role.startsWith("!!")) throw new Error(`${name}: ${role} is not a role or !role`);
+	return roles;
 }
 
 function flag(raw: string | undefined, fallback: boolean): boolean {
@@ -195,9 +211,9 @@ export function loadConfig(env: Env): Config {
 		confirmEmoji: env.CONFIRM_EMOJI?.trim() || "✅",
 		publishRooms: list(env.PUBLISH_ROOMS),
 		publishPrivate: flag(env.PUBLISH_PRIVATE, false),
-		publishRoles: list(env.PUBLISH_ROLES),
+		publishRoles: parseRoles("PUBLISH_ROLES", env.PUBLISH_ROLES),
 		// The same people publish and change feeds, unless COMMAND_ROLES says otherwise.
-		commandRoles: env.COMMAND_ROLES?.trim() ? list(env.COMMAND_ROLES) : list(env.PUBLISH_ROLES),
+		commandRoles: env.COMMAND_ROLES?.trim() ? parseRoles("COMMAND_ROLES", env.COMMAND_ROLES) : parseRoles("PUBLISH_ROLES", env.PUBLISH_ROLES),
 		announceRoom: env.ANNOUNCE_ROOM?.trim() || undefined,
 		consent: flag(env.CONSENT, true),
 		acceptEmoji: answers[0],
@@ -206,6 +222,7 @@ export function loadConfig(env: Env): Config {
 		feedTitle: env.FEED_TITLE?.trim() || undefined,
 		feedDescription: env.FEED_DESCRIPTION?.trim() || undefined,
 		feedMaxItems: integer(env.FEED_MAX_ITEMS, 50, 1, 500),
+		archiveMaxItems: env.FEED_ARCHIVE_MAX_ITEMS?.trim() ? integer(env.FEED_ARCHIVE_MAX_ITEMS, 500, 1, 1_000_000) : undefined,
 		cacheSeconds: integer(env.CACHE_SECONDS, 30, 0, 3600),
 		feedAccess: access,
 		feedKeys,

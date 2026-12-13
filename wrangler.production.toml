@@ -49,6 +49,7 @@ COMMAND_ROLES = ""
 FEED_TITLE = "Apron Chat Published Feed"
 FEED_DESCRIPTION = "Feed of selectively published posts and links from server.apron.chat"
 FEED_MAX_ITEMS = "50"
+FEED_ARCHIVE_MAX_ITEMS = "500"
 FEED_ACCESS = "public"
 ITEM_LINKS = "true"
 # Show room ids in the feed and page, not only room titles.

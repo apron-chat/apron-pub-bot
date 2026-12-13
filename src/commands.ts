@@ -62,11 +62,23 @@ export interface HelpOptions {
 	publishesHere: boolean;
 }
 
-/** Who may do something, from a role list: "anyone", or "people with the role `admin` or `mod`". Any one role is enough. */
-function who(roles: readonly string[]): string {
-	if (!roles.length) return "anyone";
-	const names = roles.map((role) => `\`${role}\``);
-	return `people with the role ${names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} or ${names[names.length - 1]}`}`;
+/** `a`, `a or b`, `a, b or c`. */
+function either(names: readonly string[], word: string): string {
+	return names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} ${word} ${names[names.length - 1]}`;
+}
+
+/**
+ * Who may do something, from a role list (config.ts parseRoles): "anyone",
+ * "people with the role `admin` or `mod`", "anyone but guests", and so on.
+ * Any one listed role is enough; a `!role` keeps its holders out.
+ */
+export function who(roles: readonly string[]): string {
+	const allowed = roles.filter((role) => !role.startsWith("!"));
+	// Bots are always kept out, so `!bot` says nothing more.
+	const denied = roles.filter((role) => role.startsWith("!") && role !== "!bot").map((role) => role.slice(1));
+	const base = allowed.length ? `people with the role ${either(allowed.map((role) => `\`${role}\``), "or")}` : "anyone";
+	if (!denied.length) return base;
+	return `${base} but ${either(denied.map((role) => (role === "guest" ? "guests" : `people with the role \`${role}\``)), "and")}`;
 }
 
 /** The reply to `@bot help`, and to any mention that is not a command. Lines follow the configuration. */

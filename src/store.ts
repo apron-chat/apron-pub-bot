@@ -232,6 +232,16 @@ export class Store {
 		);
 	}
 
+	/** Deletes the oldest items past the newest `keep`, with their announcements' records; returns how many went. */
+	pruneItems(keep: number): number {
+		const old = this.sql.exec(`SELECT message_id FROM items ORDER BY published_at DESC, message_id DESC LIMIT -1 OFFSET ?`, keep).toArray().map((row) => String(row.message_id));
+		for (const messageId of old) {
+			this.sql.exec(`DELETE FROM items WHERE message_id = ?`, messageId);
+			this.sql.exec(`DELETE FROM announcements WHERE message_id = ?`, messageId);
+		}
+		return old.length;
+	}
+
 	/** The message_id of the item that a public id stands for. */
 	messageIdOf(publicId: string): string | undefined {
 		const row = this.sql.exec(`SELECT message_id FROM items WHERE public_id = ?`, publicId).toArray()[0];
