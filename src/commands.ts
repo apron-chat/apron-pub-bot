@@ -20,22 +20,17 @@ export type Command =
  * alone.
  */
 export function parseCommand(text: string, botId: string): Command {
-	const mention = `@${botId}`;
-	// Mentions of the bot are whole words, perhaps with a colon or comma after them.
-	const isMention = (word: string) => word.replace(/[:,]$/, "") === mention;
-	const all = text.trim().split(/\s+/).filter(Boolean);
-	// A command follows a mention of the bot ("@pub help", "hey @pub: feed list"). Any other
-	// mention, such as "now that we have @pub, we can set up a feed" or "help @pub", is talk
-	// about the bot: it gets no reply.
-	const keyword = (word: string | undefined) => word !== undefined && KEYWORDS.has(word.toLowerCase().replace(/[?!.:,]+$/, ""));
-	const start = all.findIndex((word, index) => !isMention(word) && keyword(word) && index > 0 && isMention(all[index - 1]));
-	if (start < 0) return { kind: "none" };
-	const words = all
-		.slice(start)
-		.filter((word) => !isMention(word))
+	// The command is what follows the bot's mention: "@pub help", "hey @pub: feed list".
+	// Any other mention ("help @pub", "now that we have @pub, …") gets no reply.
+	const words = text.trim().split(/\s+/);
+	const at = words.findIndex((word) => word.replace(/[:,]$/, "") === `@${botId}`);
+	if (at < 0) return { kind: "none" };
+	const [first, second, ...rest] = words
+		.slice(at + 1)
 		// Clients may wrap a URL in <…> or backticks.
-		.map((word) => word.replace(/^[<`]+|[>`]+$/g, ""));
-	const [first, second, ...rest] = words.map((word, index) => (index < 2 ? word.toLowerCase().replace(/[?!.:,]+$/, "") : word));
+		.map((word) => word.replace(/^[<`]+|[>`]+$/g, ""))
+		.map((word, index) => (index < 2 ? word.toLowerCase().replace(/[?!.]+$/, "") : word));
+	if (!KEYWORDS.has(first ?? "")) return { kind: "none" };
 	const room = (args: string[]) => args.find((word) => word.startsWith("#") && word.length > 1)?.slice(1);
 	const plain = (args: string[]) => args.filter((word) => !(word.startsWith("#") && word.length > 1));
 	if (first === "feed" || first === "feeds") {
