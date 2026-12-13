@@ -139,6 +139,8 @@ describe("config", () => {
 	it("reads role lists with !role exclusions, and says who they let in", () => {
 		const env = { BOT: undefined as never, APRON_SERVER: "chat.test", BOT_TOKEN: "t" };
 		expect(loadConfig({ ...env, PUBLISH_ROLES: "!guest, !bot" }).publishRoles).toEqual(["!guest", "!bot"]);
+		expect(loadConfig({ ...env, PUBLISH_ROLES: "!guest" }).commandRoles).toEqual(["admin", "mod"]);
+		expect(loadConfig({ ...env, COMMAND_ROLES: "!guest" }).commandRoles).toEqual(["!guest"]);
 		expect(() => loadConfig({ ...env, PUBLISH_ROLES: "admin,!" })).toThrow("PUBLISH_ROLES");
 		expect(who([])).toBe("anyone");
 		expect(who(["!guest", "!bot"])).toBe("anyone but guests");

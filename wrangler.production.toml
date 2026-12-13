@@ -42,7 +42,7 @@ ANONYMOUS_EMOJI = "🥷"
 PUBLISH_ROOMS = ""
 PUBLISH_PRIVATE = "false"
 PUBLISH_ROLES = "admin,mod"
-COMMAND_ROLES = ""
+COMMAND_ROLES = "admin,mod"
 # ANNOUNCE_ROOM (a room_id where the bot posts each message as it publishes it) is set in the
 # Cloudflare dashboard, which keep_vars leaves in place on each deploy.
 # Empty: the server's title, and "Messages picked for publishing on <title>".

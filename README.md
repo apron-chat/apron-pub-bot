@@ -191,7 +191,7 @@ Mention the bot:
 | `feed url` | Say where the bot's own feed is |
 | `help`, or anything else | Reply with help: the feed's URL, the reactions, who may use them, the announce room, and these commands |
 
-`PUBLISH_ROLES` (or `COMMAND_ROLES`, when set) limits who may add and remove feeds. Anyone may list them.
+`COMMAND_ROLES` (`admin,mod` unless set) limits who may add and remove feeds. Anyone may list them.
 
 ## Setup
 
@@ -242,8 +242,8 @@ For a custom emoji, add it to the server first (with `ext:emoji`, such as
 | `ANNOUNCE_ROOM` | | A `room_id` where the bot posts each message that it publishes, edits that post when the message is edited, and deletes it when the message is unpublished |
 | `PUBLISH_ROOMS` | any | Comma-separated `room_id`s to publish from and read (threads follow their room) |
 | `PUBLISH_PRIVATE` | `false` | Allow publishing from private rooms |
-| `PUBLISH_ROLES` | anyone | A role list (above) of who may publish, and add or remove feeds, such as `admin,mod` or `!guest,!bot`. The bot ignores everyone else's publish reactions |
-| `COMMAND_ROLES` | `PUBLISH_ROLES` | A role list of who may add and remove feeds, when it differs |
+| `PUBLISH_ROLES` | anyone | A role list (above) of who may publish, such as `admin,mod` or `!guest,!bot`. The bot ignores everyone else's publish reactions |
+| `COMMAND_ROLES` | `admin,mod` | A role list of who may add and remove feeds; `!bot` lets in anyone |
 | `FEED_TITLE` | the server's title | The feed's title; without one from the server either, its host |
 | `FEED_DESCRIPTION` | the server's description | The feed's description; without one from the server either, `Messages picked for publishing on <title>` |
 | `FEED_MAX_ITEMS` | `50` | Items in the feed, and in each archive page |

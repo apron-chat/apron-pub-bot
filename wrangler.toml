@@ -47,12 +47,12 @@ ANONYMOUS_EMOJI = "🥷"
 # Comma-separated room_ids to publish from; empty: any public room, and private rooms the bot is in.
 PUBLISH_ROOMS = ""
 PUBLISH_PRIVATE = "false"
-# Comma-separated roles that may publish, and add or remove feeds; empty: anyone but bots.
+# Comma-separated roles that may publish; empty: anyone but bots.
 # "!role" keeps its holders out; "!guest" also keeps out guests, so "!guest,!bot" is anyone but
 # guests and bots. Reactions and commands from anyone else are ignored.
 PUBLISH_ROLES = ""
-# Set only to give feed commands to other roles than PUBLISH_ROLES.
-COMMAND_ROLES = ""
+# Roles that may add and remove feeds, in the same syntax; empty: admin,mod.
+COMMAND_ROLES = "admin,mod"
 # A room_id where the bot posts each message as it publishes it, and takes the post down when
 # the message is unpublished; empty: off. The bot needs no invitation to a public room.
 ANNOUNCE_ROOM = ""

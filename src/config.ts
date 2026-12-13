@@ -116,6 +116,9 @@ function list(raw: string | undefined): string[] {
 	return (raw ?? "").split(/[\s,]+/).map((entry) => entry.trim()).filter(Boolean);
 }
 
+/** Who may add and remove feeds when COMMAND_ROLES is empty. */
+export const DEFAULT_COMMAND_ROLES = ["admin", "mod"] as const;
+
 /**
  * A role list (PUBLISH_ROLES, COMMAND_ROLES): roles that let someone in, any
  * one of them, and `!role`s that keep their holders out. Empty: anyone.
@@ -212,8 +215,8 @@ export function loadConfig(env: Env): Config {
 		publishRooms: list(env.PUBLISH_ROOMS),
 		publishPrivate: flag(env.PUBLISH_PRIVATE, false),
 		publishRoles: parseRoles("PUBLISH_ROLES", env.PUBLISH_ROLES),
-		// The same people publish and change feeds, unless COMMAND_ROLES says otherwise.
-		commandRoles: env.COMMAND_ROLES?.trim() ? parseRoles("COMMAND_ROLES", env.COMMAND_ROLES) : parseRoles("PUBLISH_ROLES", env.PUBLISH_ROLES),
+		// Feed changes are for admins and mods, unless COMMAND_ROLES says otherwise.
+		commandRoles: env.COMMAND_ROLES?.trim() ? parseRoles("COMMAND_ROLES", env.COMMAND_ROLES) : [...DEFAULT_COMMAND_ROLES],
 		announceRoom: env.ANNOUNCE_ROOM?.trim() || undefined,
 		consent: flag(env.CONSENT, true),
 		acceptEmoji: answers[0],

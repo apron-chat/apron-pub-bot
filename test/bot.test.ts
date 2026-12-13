@@ -724,14 +724,14 @@ describe("feed commands and polling", () => {
 		expect(await run("@pub feed list")).toContain("I post no feeds");
 	});
 
-	it("refuses feed changes from people without PUBLISH_ROLES, and answers bad feeds", async () => {
-		const { apron, bot } = await setup({ PUBLISH_ROLES: "admin" }, { fetcher });
+	it("refuses feed changes from people without COMMAND_ROLES (admin,mod by default), and answers bad feeds", async () => {
+		const { apron, bot } = await setup({}, { fetcher });
 		const ask = async (user: string, text: string) => {
 			const message = apron.post(user, "general", { text, mentions: ["pub"] });
 			const [reply] = apron.runResponse(await (await bot.handleWebhook(await apron.recordsCall({ messages: [message] }))).text());
 			return (reply as any).params.body.text as string;
 		};
-		expect(await ask("bob", "@pub feed add https://blog.test/feed.xml")).toContain("You can't change my feeds: that's for people with the role `admin`.");
+		expect(await ask("bob", "@pub feed add https://blog.test/feed.xml")).toContain("You can't change my feeds: that's for people with the role `admin` or `mod`.");
 		expect(await ask("alice", "@pub feed add https://blog.test/missing.xml")).toContain("I could not read that feed: HTTP 404");
 		expect(await ask("alice", "@pub feed add http://blog.test/feed.xml")).toContain("must start with https://");
 		expect(await ask("bob", "@pub hello")).toContain("React 📣 to publish");
