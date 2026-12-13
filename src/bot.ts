@@ -227,9 +227,13 @@ export class PublicistBot {
 		this.log(`public URL is ${origin}, from the first visit; set PUBLIC_URL to change it`);
 	}
 
-	/** FEED_TITLE, else the server's title, else its host. */
+	/** FEED_TITLE, else "<server> - Published Feed". */
 	feedTitle(): string {
-		if (this.config.feedTitle) return this.config.feedTitle;
+		return this.config.feedTitle ?? `${this.serverName()} - Published Feed`;
+	}
+
+	/** The server's title, else its host. */
+	serverName(): string {
 		const title = this.store.get("server_title");
 		if (title) return title;
 		try {
@@ -239,12 +243,12 @@ export class PublicistBot {
 		}
 	}
 
-	/** FEED_DESCRIPTION, else the server's description as plain text, else a sentence with the feed's title. */
+	/** FEED_DESCRIPTION, else the server's description as plain text, else a sentence with the server's name. */
 	feedDescription(): string {
 		if (this.config.feedDescription) return this.config.feedDescription;
 		const described = this.store.get("server_description");
 		const text = described && truncate(htmlToText(bodyHtml(described, "markdown")), 500);
-		return text || `Messages picked for publishing on ${this.feedTitle()}`;
+		return text || `Messages picked for publishing on ${this.serverName()}`;
 	}
 
 	private saveKeys(server: ServerFrame): void {

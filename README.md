@@ -45,8 +45,8 @@ and set `PUBLISH_PRIVATE`. Without `all_public_rooms`, the bot sees reactions in
 that it has not joined when it reads the thread, on its parent's turn: with 10 public rooms,
 within 50 minutes.
 
-The feed's title, description, and image come from the server (its `title`, `description`, and
-`avatar`), unless `FEED_TITLE` or `FEED_DESCRIPTION` is set.
+The feed's title (`<server title> - Published Feed`), description, and image come from the
+server (its `title`, `description`, and `avatar`), unless `FEED_TITLE` or `FEED_DESCRIPTION` is set.
 
 ### Publishing
 
@@ -210,8 +210,8 @@ For a custom emoji, add it to the server first (with `ext:emoji`, such as
 | `PUBLISH_PRIVATE` | `false` | Allow publishing from private rooms |
 | `PUBLISH_ROLES` | anyone | Comma-separated roles, one of which a person needs to publish, and to add or remove feeds. The bot ignores everyone else's publish reactions |
 | `COMMAND_ROLES` | `PUBLISH_ROLES` | Other roles for adding and removing feeds, when they differ |
-| `FEED_TITLE` | the server's title | The feed's title; without one from the server either, its host |
-| `FEED_DESCRIPTION` | the server's description | The feed's description; without one from the server either, `Messages picked for publishing on <title>` |
+| `FEED_TITLE` | `<server title> - Published Feed` | The feed's title; without a title from the server, its host stands in |
+| `FEED_DESCRIPTION` | the server's description | The feed's description; without one from the server either, `Messages picked for publishing on <server title>` |
 | `FEED_MAX_ITEMS` | `50` | Items in the feed |
 | `FEED_ACCESS` | `public` | `public`, or `private` with `FEED_KEYS` |
 | `FEED_KEYS` | | Secret: `name=key` pairs; keys of at least 16 characters from `A-Za-z0-9_-` |
