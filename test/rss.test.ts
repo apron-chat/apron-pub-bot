@@ -104,14 +104,15 @@ describe("pollFeed", () => {
 describe("commands", () => {
 	it("reads feed commands after the mention", () => {
 		expect(parseCommand("@pub feed add <https://x.test/f.xml> #news", "pub")).toEqual({ kind: "feed_add", url: "https://x.test/f.xml", roomId: "news" });
-		expect(parseCommand("hey @pub: FEED remove 2", "pub")).toEqual({ kind: "feed_remove", target: "2", roomId: undefined });
+		expect(parseCommand("@pub: FEED remove 2", "pub")).toEqual({ kind: "feed_remove", target: "2", roomId: undefined });
+		expect(parseCommand("hey @pub feed list", "pub")).toEqual({ kind: "none" });
 		expect(parseCommand("@pub feeds", "pub")).toEqual({ kind: "feed_list", roomId: undefined });
 		expect(parseCommand("@pub feed url", "pub")).toEqual({ kind: "published" });
 		expect(parseCommand("@pub what?", "pub")).toEqual({ kind: "none" });
 		expect(parseCommand("@pub", "pub")).toEqual({ kind: "none" });
 		expect(parseCommand("Now that we have @pub, we can setup a feed here of new episodes", "pub")).toEqual({ kind: "none" });
 		expect(parseCommand("ask @pub for help", "pub")).toEqual({ kind: "none" });
-		expect(parseCommand("@pub help?", "pub")).toEqual({ kind: "help" });
+		expect(parseCommand("@pub help?", "pub")).toEqual({ kind: "none" });
 		expect(parseCommand("help @pub", "pub")).toEqual({ kind: "none" });
 		expect(parseCommand("feed list", "pub")).toEqual({ kind: "none" });
 		expect(parseCommand("@pub feed nonsense", "pub")).toEqual({ kind: "help" });

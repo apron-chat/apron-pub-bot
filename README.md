@@ -181,7 +181,7 @@ It reads RSS 2.0, RSS 1.0, Atom, and JSON Feed.
 
 ## Commands
 
-Mention the bot, then the command, as in `@bot help`. The bot doesn't answer other mentions, such as `ask @bot for help`.
+Start a message with the bot's mention, then the command, as in `@bot help`. The bot doesn't answer any other message.
 
 | Command | What it does |
 |---|---|

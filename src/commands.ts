@@ -20,16 +20,13 @@ export type Command =
  * alone.
  */
 export function parseCommand(text: string, botId: string): Command {
-	// The command is what follows the bot's mention: "@pub help", "hey @pub: feed list".
-	// Any other mention ("help @pub", "now that we have @pub, …") gets no reply.
-	const words = text.trim().split(/\s+/);
-	const at = words.findIndex((word) => word.replace(/[:,]$/, "") === `@${botId}`);
-	if (at < 0) return { kind: "none" };
+	// A command starts with the bot's mention: "@pub help". Any other message gets no reply.
+	const [mention, ...words] = text.trim().split(/\s+/);
+	if (mention.replace(/[:,]$/, "") !== `@${botId}`) return { kind: "none" };
 	const [first, second, ...rest] = words
-		.slice(at + 1)
 		// Clients may wrap a URL in <…> or backticks.
 		.map((word) => word.replace(/^[<`]+|[>`]+$/g, ""))
-		.map((word, index) => (index < 2 ? word.toLowerCase().replace(/[?!.]+$/, "") : word));
+		.map((word, index) => (index < 2 ? word.toLowerCase() : word));
 	if (!KEYWORDS.has(first ?? "")) return { kind: "none" };
 	const room = (args: string[]) => args.find((word) => word.startsWith("#") && word.length > 1)?.slice(1);
 	const plain = (args: string[]) => args.filter((word) => !(word.startsWith("#") && word.length > 1));
