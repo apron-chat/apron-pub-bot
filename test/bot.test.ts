@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { formatEntry, PublicistBot, webUrl } from "../src/bot.ts";
+import { robotsTxt } from "../src/page.ts";
 import type { Env } from "../src/config.ts";
 import { parseFeed } from "../src/rss/parse.ts";
 import { Store } from "../src/store.ts";
@@ -670,6 +671,13 @@ describe("landing page", () => {
 		const plain = await bot.serveIndex(new Request("https://pub.example/")).text();
 		expect(plain).not.toContain('rel="icon"');
 		expect(plain).not.toContain("og:image");
+	});
+
+	it("closes a private feed to crawlers with robots.txt", async () => {
+		const closed = robotsTxt(false);
+		expect(closed.status).toBe(200);
+		expect(await closed.text()).toBe("User-agent: *\nDisallow: /\n");
+		expect(robotsTxt(true).status).toBe(404);
 	});
 
 	it("turns a wss server address into its web address", () => {

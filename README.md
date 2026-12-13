@@ -120,7 +120,7 @@ removed. Readers send the key either way:
 
 A private feed answers with `Cache-Control: private`, `X-Robots-Tag: noindex`, and
 `Referrer-Policy: no-referrer`, and the page at `/` does not link to it, and shows the items
-only with a key (`/?key=<key>`). The bot never says
+only with a key (`/?key=<key>`). Its `/robots.txt` disallows everything. The bot never says
 a key in chat.
 
 When the bot follows a private feed, give it the credentials in the URL, such as

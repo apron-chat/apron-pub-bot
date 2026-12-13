@@ -81,6 +81,15 @@ footer{margin-top:2.5rem;text-align:center;color:var(--ink-muted);font-size:13px
 // The page's background (--bg-000), for the browser's own bar.
 const THEME = `<meta name="theme-color" content="#ebe8e3" media="(prefers-color-scheme: light)"><meta name="theme-color" content="#10101a" media="(prefers-color-scheme: dark)">`;
 
+/**
+ * `/robots.txt`: a private feed's pages, already marked noindex, are also
+ * closed to crawlers as a whole. A public feed has none, so everything is open.
+ */
+export function robotsTxt(isPublic: boolean): Response {
+	if (isPublic) return new Response("Not found", { status: 404, headers: { "Cache-Control": "public, max-age=3600" } });
+	return new Response("User-agent: *\nDisallow: /\n", { headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "public, max-age=3600" } });
+}
+
 /** Up to two initials of a name, for an author without an avatar. */
 function initials(name: string): string {
 	const words = name.replace(/[^\p{L}\p{M}\p{N}\s]/gu, " ").trim().split(/\s+/).filter(Boolean);
