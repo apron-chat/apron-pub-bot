@@ -165,6 +165,20 @@ export function messageLink(server: string, roomId: string, messageId: string): 
 	return `https://link.apron.chat/#${pairs}`;
 }
 
+/** A link to a server alone, which any Apron client can open (protocol Appendix A.4). */
+export function serverLink(server: string): string {
+	return `https://link.apron.chat/#${new URLSearchParams({ server }).toString().replace(/%3A/gi, ":").replace(/%2F/gi, "/")}`;
+}
+
+/** A server's host, to name it in a link. */
+function serverHost(server: string): string {
+	try {
+		return new URL(server).host || server;
+	} catch {
+		return server;
+	}
+}
+
 /** When a message was posted: its message_id is the log_id of its creation, Unix epoch milliseconds (§2.1). */
 export function postedAt(messageId: string): string {
 	return formatTime(Number(messageId));
@@ -188,19 +202,21 @@ export interface ItemView {
 	html: string;
 	image?: { url: string; alt?: string };
 	full: boolean;
-	/** For the bot's page, which lays these out itself: the message's embeds, its first link (shared links), and its permalink. */
+	/** For the bot's page, which lays these out itself: the message's embeds, its first link (shared links), and its permalink, which may be only the server's (serverOnly). */
 	embeds: Embed[];
 	shared?: SharedLink;
 	permalink?: string;
+	/** Whether `permalink` opens only the server, not the message. */
+	serverOnly?: boolean;
 }
 
 /** How an item reads in the feed, and on the bot's page. */
 export function itemView(meta: Pick<FeedMeta, "server" | "itemLinks" | "roomIds">, item: Item, room: RoomInfo | undefined): ItemView {
 	const author = authorName(item);
-	// An anonymous item does not link to the post, which shows its author.
-	meta = { ...meta, itemLinks: meta.itemLinks && !item.anonymous };
 	const place = itemPlace(meta, item, room);
-	const permalink = messageLink(meta.server, item.room_id, item.message_id);
+	// A link to the message needs its room; an anonymous item's would show its author. Without either, ITEM_LINKS links only the server.
+	const serverOnly = item.anonymous || !meta.roomIds;
+	const permalink = serverOnly ? serverLink(meta.server) : messageLink(meta.server, item.room_id, item.message_id);
 	const embeds = JSON.parse(item.embeds) as Embed[];
 	const full = isFullItem(item);
 	const shared = full ? undefined : sharedLink(item.text, embeds);
@@ -209,7 +225,7 @@ export function itemView(meta: Pick<FeedMeta, "server" | "itemLinks" | "roomIds"
 	let link: string | undefined = meta.itemLinks ? permalink : undefined;
 	// Who wrote or shared it, where, when, and the link to the original post: last, so a reposting bot can tell it from a preview.
 	const byline = (verb: string) =>
-		`<p>${verb} by ${escapeHtml(author)}${place.room ? ` in ${escapeHtml(place.room)}` : ""}, ${escapeHtml(place.time)}${meta.itemLinks ? ` · <a href="${escapeHtml(permalink)}">Original post</a>` : ""}</p>`;
+		`<p>${verb} by ${escapeHtml(author)}${place.room ? ` in ${escapeHtml(place.room)}` : ""}, ${escapeHtml(place.time)}${meta.itemLinks ? ` · <a href="${escapeHtml(permalink)}">${serverOnly ? escapeHtml(serverHost(meta.server)) : "Original post"}</a>` : ""}</p>`;
 	const sharedBy = byline("Shared");
 	let image: { url: string; alt?: string } | undefined;
 	if (full) {
@@ -229,7 +245,7 @@ export function itemView(meta: Pick<FeedMeta, "server" | "itemLinks" | "roomIds"
 		title = place.room ? `${author} in ${place.room}` : `Shared by ${author}`;
 		html = sharedBy;
 	}
-	return { title, link, html, image, full, embeds, shared, permalink: meta.itemLinks ? permalink : undefined };
+	return { title, link, html, image, full, embeds, shared, permalink: meta.itemLinks ? permalink : undefined, serverOnly };
 }
 
 export function renderFeed(meta: FeedMeta, items: readonly Item[], rooms: (roomId: string) => RoomInfo | undefined): string {

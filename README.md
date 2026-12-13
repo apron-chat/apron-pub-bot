@@ -122,11 +122,11 @@ the same.
 Item links open the message with any Apron client
 (`https://link.apron.chat/#server=…&room=…&message=…`). With `ITEM_LINKS` off, the feed leaves
 out the links to messages and the server's address. With `ROOM_IDS` off, the feed and page show
-rooms by their titles only, and leave out a room that has none; item links still hold the room's
-id, so turn `ITEM_LINKS` off too to keep room ids out entirely.
+rooms by their titles only, and leave out a room that has none; a link to a message needs its
+room, so item links then open only the server (`https://link.apron.chat/#server=…`).
 
 An anonymous item says only which server it is from: no author (name, avatar or handle), no room,
-no link to the post, and no message_id. Its guid and the archive's paging use a random id in
+no link to the post (item links open only the server), and no message_id. Its guid and the archive's paging use a random id in
 place of the message_id, which is when the message was posted, to the millisecond, and its time is
 when it was published, not posted. The announcement in `ANNOUNCE_ROOM` leaves out the same.
 
@@ -243,7 +243,7 @@ For a custom emoji, add it to the server first (with `ext:emoji`, such as
 | `FEED_ACCESS` | `public` | `public`, or `private` with `FEED_KEYS` |
 | `FEED_KEYS` | | Secret: `name=key` pairs; keys of at least 16 characters from `A-Za-z0-9_-` |
 | `ITEM_LINKS` | `true` | Link items to the message, with the server's address |
-| `ROOM_IDS` | `true` | Show room ids in the feed and page, not only room titles |
+| `ROOM_IDS` | `true` | Show room ids in the feed and page, not only room titles; off, item links open only the server |
 | `CACHE_SECONDS` | `30` | Seconds (at most 3600) that Cloudflare's cache keeps the public feed, archive pages and `/` (custom domains only), so repeat requests skip the bot. Browsers may keep a copy as long again, so a change can take up to twice that to show. `0`: off. Requests with a key or Basic credentials are never cached |
 | `FEEDS` | | JSON list of feeds from configuration: `[{"url": "…", "room_id": "…"}]` |
 | `POLL_MIN_MINUTES` | `60` | Shortest time between fetches of one feed (at least 15) |

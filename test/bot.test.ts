@@ -817,7 +817,9 @@ describe("consent", () => {
 		expect(feed).toContain("My secret plan");
 		expect(feed).not.toContain("Bob");
 		expect(feed).not.toContain("apron:author");
-		expect(feed).not.toContain("link.apron.chat");
+		// Links go to the server alone.
+		expect(feed).toContain("https://link.apron.chat/#server=wss://chat.test/ws");
+		expect(feed).not.toContain("&amp;room=");
 		expect(feed).toContain("<dc:creator>Anonymous</dc:creator>");
 		// Nothing says where or when it was posted: no room, and no message_id (the time of the post, to the millisecond).
 		const publicId = store.item(message.message_id!)!.public_id!;
@@ -1000,8 +1002,8 @@ describe("what the feed shows of rooms and posts", () => {
 		expect((await feedXml(bot, "https://bot.test/archive.xml?before=1-a-00000000-0000-0000-0000-000000000000")).status).toBe(400);
 	});
 
-	it("leaves room ids out with ROOM_IDS off, and keeps room titles", async () => {
-		const { apron, bot } = await setup({ ROOM_IDS: "false", ITEM_LINKS: "false" });
+	it("leaves room ids out with ROOM_IDS off, also from links, and keeps room titles", async () => {
+		const { apron, bot } = await setup({ ROOM_IDS: "false" });
 		apron.addRoom({ room_id: "untitled" }, ["pub", "alice"]);
 		const titled = apron.post("alice", "general", { text: "In a titled room" });
 		const bare = apron.post("alice", "untitled", { text: "In a room without a title" });
@@ -1012,8 +1014,13 @@ describe("what the feed shows of rooms and posts", () => {
 		expect(feed).toContain("<apron:room>General</apron:room>");
 		expect(feed).not.toContain('apron:room id=');
 		expect(feed).not.toContain("untitled");
+		// Links to messages need their room: ITEM_LINKS links the server alone instead.
+		expect(feed).toContain(`<link>https://link.apron.chat/#server=wss://chat.test/ws</link>`);
+		expect(feed).not.toContain("room=");
 		const page = await bot.serveIndex(new Request("https://bot.test/")).text();
 		expect(page).toContain("General");
 		expect(page).not.toContain("untitled");
+		expect(page).toContain("Open the server ↗");
+		expect(page).not.toContain("room=");
 	});
 });

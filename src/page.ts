@@ -130,7 +130,7 @@ function card(meta: FeedMeta, item: Item, room: RoomInfo | undefined): string {
 	return `<article class="card">
 <div class="top">${face}<div class="who"><span class="name">${escapeHtml(name)}</span>${handle}</div><div class="meta">${place.room ? `<span class="chip"># ${escapeHtml(place.room)}</span>` : ""}<span class="time">${escapeHtml(place.time)}</span></div></div>
 ${content}
-<div class="bot"><span>${view.full ? "📣 Post" : "🔗 Shared link"}</span>${view.permalink ? `<a href="${escapeHtml(view.permalink)}">Open in Apron ↗</a>` : ""}</div>
+<div class="bot"><span>${view.full ? "📣 Post" : "🔗 Shared link"}</span>${view.permalink ? `<a href="${escapeHtml(view.permalink)}">${view.serverOnly ? "Open the server ↗" : "Open in Apron ↗"}</a>` : ""}</div>
 </article>`;
 }
 
