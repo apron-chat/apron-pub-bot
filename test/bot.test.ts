@@ -572,18 +572,39 @@ describe("landing page", () => {
 		expect(page).toContain(`href="${webUrl(testConfig().server)}"`);
 		expect(page).toContain("Feed of selectively published posts and links from <a href=\"https://chat.test/\">chat.test</a>");
 		expect(page).toContain('<link rel="alternate" type="application/rss+xml" title="Test Chat" href="https://bot.test/feed.xml">');
-		expect(page).toContain(">Site A</a></h2>");
+		expect(page).toContain("<b>Site A</b>");
+		// Each card: author name and handle, room, kind; initials without an avatar, the avatar with one.
+		expect(page).toContain('<span class="name">Bob</span><span class="handle">@bob</span>');
+		expect(page).toContain('aria-hidden="true">B</span>');
+		expect(page).toContain("🔗 Shared link");
+		expect(page).toContain("📣 Post");
+		// A shared link shows its preview only, never the message's text.
+		expect(page).not.toContain("Look https://site.test/a");
 		expect(page).toContain("About A");
 		expect(page).not.toContain("<script>alert");
 		expect(page).not.toContain('href="javascript:');
 		expect(page).not.toContain("Oldest");
 		const older = /href="([^"]+)">Older/.exec(page)?.[1].replaceAll("&amp;", "&");
 		expect(older).toBe("https://bot.test/?before=2000-1700000000002");
+		store.saveItem({ ...store.item("1700000000003")!, author_avatar: "https://chat.test/avatars/bob.png" });
+		expect(await bot.serveIndex(new Request("https://pub.example/")).text()).toContain('<img class="av" src="https://chat.test/avatars/bob.png" alt="">');
 		const second = await bot.serveIndex(new Request(older!)).text();
 		expect(second).toContain("Oldest <strong>post</strong>");
 		expect(second).toContain("← Newest");
 		expect(second).not.toContain("Older →");
 		expect(bot.serveIndex(new Request("https://pub.example/?before=nope")).status).toBe(400);
+	});
+
+	it("keeps the author's https avatar from the message", async () => {
+		const { apron, bot, store } = await setup();
+		apron.users.get("bob")!.avatar = "https://chat.test/avatars/bob.png";
+		const message = apron.post("bob", "general", { text: "With a face" });
+		apron.react("alice", message.message_id!, ["📣"]);
+		await bot.tick();
+		expect(store.item(message.message_id!)?.author_avatar).toBe("https://chat.test/avatars/bob.png");
+		apron.edit(message.message_id!, { from: { ...message.from, avatar: "javascript:alert(1)" } });
+		await bot.tick();
+		expect(store.item(message.message_id!)?.author_avatar).toBeNull();
 	});
 
 	it("shows a private feed's items only with a key", async () => {

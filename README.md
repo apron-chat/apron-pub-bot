@@ -71,7 +71,7 @@ The feed's title, description, and image come from the server (its `title`, `des
 `GET /feed.xml` serves RSS 2.0 with the newest `FEED_MAX_ITEMS` messages, with `ETag` and
 `Last-Modified` for conditional requests. `GET /` is a page that says what the feed is, links
 to the chat server (its `APRON_SERVER` address, with https), and shows the feed's items as feed
-readers do, with `?before=` for older pages. The bot
+readers do, as cards like the Apron client's messages (avatar or initials, name, @handle, room, time), with `?before=` for older pages. The bot keeps each author's avatar (https only) when it publishes a message. The bot
 keeps every published message, however many the feed shows; only unpublishing, or deleting the
 message, removes one. The feed links to older pages
 ([RFC 5005](https://www.rfc-editor.org/rfc/rfc5005#section-3) paged feed, `<atom:link rel="next">`),
