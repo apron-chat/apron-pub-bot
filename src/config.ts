@@ -88,7 +88,7 @@ export interface Config {
 	acceptEmoji: string;
 	declineEmoji: string;
 	anonymousEmoji: string;
-	/** Absent: the server's title (bot.ts feedTitle). */
+	/** Absent: "<server title> - Published Feed" (bot.ts feedTitle). */
 	feedTitle?: string;
 	feedDescription?: string;
 	feedMaxItems: number;

@@ -1554,8 +1554,9 @@ export class PublicistBot {
 	/** The server's avatar, for readers and browsers that ask for `/favicon.ico` without reading the page. */
 	serveFavicon(): Response {
 		const image = this.store.get("server_avatar");
-		if (!image) return new Response("Not found", { status: 404, headers: { "Cache-Control": "public, max-age=3600" } });
-		return new Response(null, { status: 302, headers: { Location: image, "Cache-Control": "public, max-age=86400" } });
+		// An hour, so a new avatar shows within it; a 404, before the server's first frame, five minutes.
+		if (!image) return new Response("Not found", { status: 404, headers: { "Cache-Control": "public, max-age=300" } });
+		return new Response(null, { status: 302, headers: { Location: image, "Cache-Control": "public, max-age=3600" } });
 	}
 
 	private pageResponse(request: Request, options: Pick<PageOptions, "meta" | "items" | "pageUrl" | "olderUrl" | "newestUrl">): Response {

@@ -172,7 +172,8 @@ function headTags(options: PageOptions): string {
 		meta.image ? `<link rel="icon" href="${escapeHtml(meta.image)}"><link rel="apple-touch-icon" href="${escapeHtml(meta.image)}">` : "",
 		THEME,
 		tag("og:type", "website"),
-		tag("og:site_name", meta.title),
+		// The server, so a preview does not say the title twice.
+		tag("og:site_name", options.serverTitle ?? (options.serverWebUrl ? new URL(options.serverWebUrl).host : meta.title)),
 		tag("og:title", meta.title),
 		tag("og:description", meta.description),
 		tag("og:url", options.pageUrl),
@@ -191,7 +192,7 @@ function headTags(options: PageOptions): string {
 export function renderPage(options: PageOptions): string {
 	const { meta } = options;
 	const title = escapeHtml(meta.title);
-	// The server by its address, which says where to go; its name is the page's title already, unless FEED_TITLE replaced it.
+	// The server by its address, which says where to go; its name is in the page's title already, unless FEED_TITLE replaced it.
 	const host = options.serverWebUrl ? new URL(options.serverWebUrl).host : undefined;
 	const server = host ?? options.serverTitle ?? meta.title;
 	const serverLink = options.serverWebUrl ? `<a href="${escapeHtml(options.serverWebUrl)}">${escapeHtml(server)}</a>` : escapeHtml(server);

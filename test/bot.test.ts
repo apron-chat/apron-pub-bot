@@ -654,6 +654,7 @@ describe("landing page", () => {
 		expect(page).toContain('<link rel="canonical" href="https://bot.test/">');
 		expect(page).toContain('<meta property="og:type" content="website">');
 		expect(page).toContain('<meta property="og:title" content="Test Chat - Published Feed">');
+		expect(page).toContain('<meta property="og:site_name" content="Test Chat">');
 		expect(page).toContain('<meta property="og:url" content="https://bot.test/">');
 		expect(page).toContain('<meta property="og:image" content="https://chat.test/icon.png">');
 		expect(page).toContain('<meta name="twitter:card" content="summary">');
