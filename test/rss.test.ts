@@ -180,7 +180,7 @@ describe("embeds in a full post", () => {
 			{ kind: "link", url: "https://site.test/a", og: { title: "Site A", description: "About A", image: { url: "https://site.test/a.jpg" } } },
 			{ kind: "upload", title: "pending.png" },
 		];
-		const view = itemView({ server: "wss://chat.test/ws", itemLinks: true }, { message_id: "1700000000000", room_id: "general", author_id: "bob", author_name: "Bob", text: "Before the fix:", format: "plain", embeds: JSON.stringify(embeds), publishers: ["alice"], full_publishers: ["alice"], published_at: 1, updated_at: 1 }, { title: "General" });
+		const view = itemView({ server: "wss://chat.test/ws", itemLinks: true, roomIds: true }, { message_id: "1700000000000", room_id: "general", author_id: "bob", author_name: "Bob", text: "Before the fix:", format: "plain", embeds: JSON.stringify(embeds), publishers: ["alice"], full_publishers: ["alice"], published_at: 1, updated_at: 1 }, { title: "General" });
 		// The uploaded image itself, full size, linked to the file, with no extra file-name link.
 		expect(view.html).toContain('<a href="https://chat.test/f/Zr8Tq1"><img src="https://chat.test/f/Zr8Tq1" alt="Dashboard before the fix"></a>');
 		expect(view.html).not.toContain(">before.png</a>");

@@ -21,6 +21,31 @@ export function authorName(item: Item): string {
 	return item.anonymous ? ANONYMOUS_NAME : item.author_name ?? item.author_id;
 }
 
+/**
+ * What stands for an item in public, in its guid and the archive's paging:
+ * its message_id, or for an anonymous item its random public_id, since a
+ * message_id is when the message was posted, to the millisecond (§2.1).
+ */
+export function publicKey(item: Item): string {
+	return item.anonymous && item.public_id ? `a-${item.public_id}` : item.message_id;
+}
+
+export interface ItemPlace {
+	/** The room as shown: its title, else its id with ROOM_IDS; none for an anonymous item. */
+	room?: string;
+	/** The room's id, with ROOM_IDS; none for an anonymous item. */
+	roomId?: string;
+	/** When it was posted; for an anonymous item, when it was published instead. */
+	time: string;
+}
+
+/** Where and when an item was posted, as the feed and page show it: nothing that points back at an anonymous item's post. */
+export function itemPlace(meta: Pick<FeedMeta, "roomIds">, item: Item, room: RoomInfo | undefined): ItemPlace {
+	if (item.anonymous) return { time: formatTime(item.published_at) };
+	const roomId = meta.roomIds ? item.room_id : undefined;
+	return { room: room?.title ?? roomId, roomId, time: postedAt(item.message_id) };
+}
+
 export interface FeedMeta {
 	title: string;
 	description: string;
@@ -38,6 +63,8 @@ export interface FeedMeta {
 	/** Before each message_id in a guid: unique to this bot's feed. */
 	guidPrefix: string;
 	itemLinks: boolean;
+	/** Whether the feed and page show room ids (ROOM_IDS), not only room titles. */
+	roomIds: boolean;
 	/** Minutes that a reader may cache the feed. */
 	ttlMinutes: number;
 	generator: string;
@@ -140,7 +167,11 @@ export function messageLink(server: string, roomId: string, messageId: string): 
 
 /** When a message was posted: its message_id is the log_id of its creation, Unix epoch milliseconds (§2.1). */
 export function postedAt(messageId: string): string {
-	const date = new Date(Number(messageId));
+	return formatTime(Number(messageId));
+}
+
+function formatTime(ms: number): string {
+	const date = new Date(ms);
 	if (Number.isNaN(date.getTime())) return "";
 	return `${date.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" })}, ${date.toISOString().slice(11, 16)} UTC`;
 }
@@ -164,10 +195,11 @@ export interface ItemView {
 }
 
 /** How an item reads in the feed, and on the bot's page. */
-export function itemView(meta: Pick<FeedMeta, "server" | "itemLinks">, item: Item, room: RoomInfo | undefined): ItemView {
+export function itemView(meta: Pick<FeedMeta, "server" | "itemLinks" | "roomIds">, item: Item, room: RoomInfo | undefined): ItemView {
 	const author = authorName(item);
 	// An anonymous item does not link to the post, which shows its author.
 	meta = { ...meta, itemLinks: meta.itemLinks && !item.anonymous };
+	const place = itemPlace(meta, item, room);
 	const permalink = messageLink(meta.server, item.room_id, item.message_id);
 	const embeds = JSON.parse(item.embeds) as Embed[];
 	const full = isFullItem(item);
@@ -177,7 +209,7 @@ export function itemView(meta: Pick<FeedMeta, "server" | "itemLinks">, item: Ite
 	let link: string | undefined = meta.itemLinks ? permalink : undefined;
 	// Who wrote or shared it, where, when, and the link to the original post: last, so a reposting bot can tell it from a preview.
 	const byline = (verb: string) =>
-		`<p>${verb} by ${escapeHtml(author)} in ${escapeHtml(room?.title ?? item.room_id)}, ${escapeHtml(postedAt(item.message_id))}${meta.itemLinks ? ` · <a href="${escapeHtml(permalink)}">Original post</a>` : ""}</p>`;
+		`<p>${verb} by ${escapeHtml(author)}${place.room ? ` in ${escapeHtml(place.room)}` : ""}, ${escapeHtml(place.time)}${meta.itemLinks ? ` · <a href="${escapeHtml(permalink)}">Original post</a>` : ""}</p>`;
 	const sharedBy = byline("Shared");
 	let image: { url: string; alt?: string } | undefined;
 	if (full) {
@@ -194,7 +226,7 @@ export function itemView(meta: Pick<FeedMeta, "server" | "itemLinks">, item: Ite
 			+ sharedBy;
 	} else {
 		// The link is gone from the message: its author and room alone.
-		title = `${author} in ${room?.title ?? item.room_id}`;
+		title = place.room ? `${author} in ${place.room}` : `Shared by ${author}`;
 		html = sharedBy;
 	}
 	return { title, link, html, image, full, embeds, shared, permalink: meta.itemLinks ? permalink : undefined };
@@ -220,20 +252,23 @@ export function renderFeed(meta: FeedMeta, items: readonly Item[], rooms: (roomI
 	for (const item of items) {
 		const room = rooms(item.room_id);
 		const { title, link, html, image, full } = itemView(meta, item, room);
+		const place = itemPlace(meta, item, room);
 		out.push(`<item>`);
 		out.push(`<title>${escapeXml(title)}</title>`);
 		if (link) out.push(`<link>${escapeXml(link)}</link>`);
-		out.push(`<guid isPermaLink="false">${escapeXml(`${meta.guidPrefix}${item.message_id}`)}</guid>`);
+		out.push(`<guid isPermaLink="false">${escapeXml(`${meta.guidPrefix}${publicKey(item)}`)}</guid>`);
 		out.push(`<pubDate>${rfc822(item.published_at)}</pubDate>`);
 		out.push(`<dc:creator>${escapeXml(authorName(item))}</dc:creator>`);
 		// Media RSS: the preview image, which readers show as the item's thumbnail.
 		if (image) out.push(`<media:content url="${escapeXml(image.url)}" medium="image">${image.alt ? `<media:description type="plain">${escapeXml(image.alt)}</media:description>` : ""}</media:content>`, `<media:thumbnail url="${escapeXml(image.url)}"/>`);
-		if (room?.title) out.push(`<category>${escapeXml(room.title)}</category>`);
+		if (place.room && room?.title) out.push(`<category>${escapeXml(room.title)}</category>`);
 		out.push(`<description>${escapeXml(html)}</description>`);
-		// Without item links, the feed leaves the server's address out too.
-		out.push(meta.itemLinks && !item.anonymous ? `<apron:message server="${escapeXml(meta.server)}" id="${escapeXml(item.message_id)}"/>` : `<apron:message id="${escapeXml(item.message_id)}"/>`);
-		out.push(`<apron:room id="${escapeXml(item.room_id)}">${escapeXml(room?.title ?? item.room_id)}</apron:room>`);
-		if (!item.anonymous) out.push(`<apron:author id="${escapeXml(item.author_id)}">${escapeXml(authorName(item))}</apron:author>`);
+		// Without item links, the feed leaves the server's address out too. An anonymous item: no message, room, or author at all.
+		if (!item.anonymous) {
+			out.push(meta.itemLinks ? `<apron:message server="${escapeXml(meta.server)}" id="${escapeXml(item.message_id)}"/>` : `<apron:message id="${escapeXml(item.message_id)}"/>`);
+			if (place.room) out.push(place.roomId ? `<apron:room id="${escapeXml(place.roomId)}">${escapeXml(place.room)}</apron:room>` : `<apron:room>${escapeXml(place.room)}</apron:room>`);
+			out.push(`<apron:author id="${escapeXml(item.author_id)}">${escapeXml(authorName(item))}</apron:author>`);
+		}
 		if (full) out.push(`<apron:text format="${escapeXml(item.format)}">${escapeXml(item.text)}</apron:text>`);
 		out.push(`</item>`);
 	}

@@ -79,8 +79,10 @@ export interface Item {
 	full_publishers: string[];
 	published_at: number;
 	updated_at: number;
-	/** The author asked to be left out (CONSENT's anonymous answer): the feed, page, and announcement show neither them nor a link to their post. */
+	/** The author asked to be left out (CONSENT's anonymous answer): the feed, page, and announcement show neither them nor where or when they posted it. */
 	anonymous?: boolean;
+	/** A random id that stands for an anonymous item in public, in place of its message_id; set when it is first saved anonymous. */
+	public_id?: string | null;
 }
 
 /** The author's answer to a proposal: none yet, yes, no, or yes without their name. */
@@ -169,6 +171,11 @@ export class Store {
 		} catch {
 			sql.exec(`ALTER TABLE items ADD COLUMN anonymous INTEGER NOT NULL DEFAULT 0`);
 		}
+		try {
+			sql.exec(`SELECT public_id FROM items LIMIT 0`);
+		} catch {
+			sql.exec(`ALTER TABLE items ADD COLUMN public_id TEXT`);
+		}
 	}
 
 	get(key: string): string | undefined {
@@ -212,14 +219,23 @@ export class Store {
 		return row ? itemFrom(row) : undefined;
 	}
 
+	/** Saves an item; an anonymous one gets its public_id the first time, which it keeps. */
 	saveItem(item: Item): void {
+		const publicId = item.public_id ?? (item.anonymous ? (this.item(item.message_id)?.public_id ?? crypto.randomUUID()) : null);
 		this.sql.exec(
-			`INSERT INTO items (message_id, room_id, author_id, author_name, author_avatar, text, format, embeds, publishers, full_publishers, published_at, updated_at, anonymous)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			`INSERT INTO items (message_id, room_id, author_id, author_name, author_avatar, text, format, embeds, publishers, full_publishers, published_at, updated_at, anonymous, public_id)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			 ON CONFLICT (message_id) DO UPDATE SET room_id = excluded.room_id, author_name = excluded.author_name, author_avatar = excluded.author_avatar, text = excluded.text,
-			   format = excluded.format, embeds = excluded.embeds, publishers = excluded.publishers, full_publishers = excluded.full_publishers, updated_at = excluded.updated_at, anonymous = excluded.anonymous`,
-			item.message_id, item.room_id, item.author_id, item.author_name, item.author_avatar ?? null, item.text, item.format, item.embeds, JSON.stringify(item.publishers), JSON.stringify(item.full_publishers), item.published_at, item.updated_at, item.anonymous ? 1 : 0,
+			   format = excluded.format, embeds = excluded.embeds, publishers = excluded.publishers, full_publishers = excluded.full_publishers, updated_at = excluded.updated_at, anonymous = excluded.anonymous,
+			   public_id = COALESCE(excluded.public_id, items.public_id)`,
+			item.message_id, item.room_id, item.author_id, item.author_name, item.author_avatar ?? null, item.text, item.format, item.embeds, JSON.stringify(item.publishers), JSON.stringify(item.full_publishers), item.published_at, item.updated_at, item.anonymous ? 1 : 0, publicId,
 		);
+	}
+
+	/** The message_id of the item that a public id stands for. */
+	messageIdOf(publicId: string): string | undefined {
+		const row = this.sql.exec(`SELECT message_id FROM items WHERE public_id = ?`, publicId).toArray()[0];
+		return row ? String(row.message_id) : undefined;
 	}
 
 	deleteItem(messageId: string): void {

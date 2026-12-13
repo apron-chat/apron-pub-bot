@@ -37,6 +37,8 @@ export interface Env {
 	/** Secret: `name=key` pairs for a private feed. */
 	FEED_KEYS?: string;
 	ITEM_LINKS?: string;
+	/** Whether the feed and page show room ids, not only room titles. */
+	ROOM_IDS?: string;
 	/** Seconds that Cloudflare's cache keeps the public feed and page; 0: off. */
 	CACHE_SECONDS?: string;
 
@@ -93,6 +95,8 @@ export interface Config {
 	feedAccess: FeedAccess;
 	feedKeys: FeedKey[];
 	itemLinks: boolean;
+	/** Whether the feed and page show room ids where they show rooms (ROOM_IDS); titles either way. */
+	roomIds: boolean;
 	staticFeeds: StaticFeed[];
 	pollMinMs: number;
 	pollMaxMs: number;
@@ -206,6 +210,7 @@ export function loadConfig(env: Env): Config {
 		feedAccess: access,
 		feedKeys,
 		itemLinks,
+		roomIds: flag(env.ROOM_IDS, true),
 		staticFeeds: parseStaticFeeds(env.FEEDS),
 		pollMinMs: integer(env.POLL_MIN_MINUTES, 60, 15, 24 * 60) * 60_000,
 		pollMaxMs: integer(env.POLL_MAX_MINUTES, 24 * 60, 60, 7 * 24 * 60) * 60_000,

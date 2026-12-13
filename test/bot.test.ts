@@ -819,13 +819,24 @@ describe("consent", () => {
 		expect(feed).not.toContain("apron:author");
 		expect(feed).not.toContain("link.apron.chat");
 		expect(feed).toContain("<dc:creator>Anonymous</dc:creator>");
-		const page = await bot.serveIndex(new Request("https://bot.test/")).text();
-		expect(page).toContain("My secret plan");
-		expect(page).not.toContain("Bob");
-		expect(page).not.toContain("@bob");
+		// Nothing says where or when it was posted: no room, and no message_id (the time of the post, to the millisecond).
+		const publicId = store.item(message.message_id!)!.public_id!;
+		expect(publicId).toMatch(/^[0-9a-f-]{36}$/);
+		for (const text of [feed, await bot.serveIndex(new Request("https://bot.test/")).text()]) {
+			expect(text).toContain("My secret plan");
+			expect(text).not.toContain("Bob");
+			expect(text).not.toContain("@bob");
+			expect(text).not.toContain("General");
+			expect(text).not.toContain("general");
+			expect(text).not.toContain(message.message_id!);
+		}
+		expect(feed).toContain(`<guid isPermaLink="false">https://bot.test/#a-${publicId}</guid>`);
+		expect(feed).not.toContain("apron:room");
+		expect(feed).not.toContain("apron:message");
 		const announcement = apron.messages.get(store.announcement(message.message_id!)!.announcement_id)!;
-		expect(announcement.body?.text).toContain("**Anonymous** in *General*");
+		expect(announcement.body?.text).toContain("**Anonymous**, via");
 		expect(announcement.body?.text).not.toContain("Bob");
+		expect(announcement.body?.text).not.toContain("General");
 		expect(announcement.body?.text).not.toContain("link.apron.chat");
 
 		// No takes it down; no wins over yes when the set has both.
@@ -961,5 +972,48 @@ describe("anonymous by the author's own reaction", () => {
 		await bot.tick();
 		expect(store.proposal(message.message_id!)?.answer).toBe("anonymous");
 		expect(store.item(message.message_id!)?.anonymous).toBe(true);
+	});
+});
+
+describe("what the feed shows of rooms and posts", () => {
+	it("pages past an anonymous item by its public id, not its message_id", async () => {
+		const { apron, store, bot } = await setup({ FEED_MAX_ITEMS: "1" });
+		const older = apron.post("alice", "general", { text: "Older, anonymous" });
+		apron.react("alice", older.message_id!, ["🥷", "📣"]);
+		await bot.tick();
+		const newer = apron.post("alice", "general", { text: "Newer, named" });
+		apron.react("alice", newer.message_id!, ["📣"]);
+		await bot.tick();
+		const first = await (await feedXml(bot)).text();
+		expect(first).toContain("Newer, named");
+		const next = /href="([^"]+)" rel="next"/.exec(first)![1];
+		const nextUrl = next.replace(/&amp;/g, "&");
+		expect(nextUrl).toContain(`${newer.message_id}`);
+		// The last item of this page is named: the next cursor is its message_id; the page after an anonymous one uses its public id.
+		const archive = await (await feedXml(bot, nextUrl)).text();
+		expect(archive).toContain("Older, anonymous");
+		expect(archive).not.toContain(older.message_id!);
+		const publicId = store.item(older.message_id!)!.public_id!;
+		const after = await feedXml(bot, `https://bot.test/archive.xml?before=${store.item(older.message_id!)!.published_at}-a-${publicId}`);
+		expect(after.status).toBe(200);
+		expect(await after.text()).not.toContain("<item>");
+		expect((await feedXml(bot, "https://bot.test/archive.xml?before=1-a-00000000-0000-0000-0000-000000000000")).status).toBe(400);
+	});
+
+	it("leaves room ids out with ROOM_IDS off, and keeps room titles", async () => {
+		const { apron, bot } = await setup({ ROOM_IDS: "false", ITEM_LINKS: "false" });
+		apron.addRoom({ room_id: "untitled" }, ["pub", "alice"]);
+		const titled = apron.post("alice", "general", { text: "In a titled room" });
+		const bare = apron.post("alice", "untitled", { text: "In a room without a title" });
+		apron.react("alice", titled.message_id!, ["📣"]);
+		apron.react("alice", bare.message_id!, ["📣"]);
+		await bot.tick();
+		const feed = await (await feedXml(bot)).text();
+		expect(feed).toContain("<apron:room>General</apron:room>");
+		expect(feed).not.toContain('apron:room id=');
+		expect(feed).not.toContain("untitled");
+		const page = await bot.serveIndex(new Request("https://bot.test/")).text();
+		expect(page).toContain("General");
+		expect(page).not.toContain("untitled");
 	});
 });

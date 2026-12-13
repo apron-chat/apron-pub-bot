@@ -26,7 +26,7 @@ import { ApronError, hasEmoji, type Embed, sameAddress, logIdAfter, nextLogId, t
 import { helpText, parseCommand, type Command } from "./commands.ts";
 import { DEFAULT_BOT_NAME, isPublicOrigin, type Config } from "./config.ts";
 import { feedRequest, pollFeed, type PollOutcome } from "./rss/poll.ts";
-import { ANONYMOUS_NAME, bodyHtml, isFullItem, messageLink, renderFeed, sharedLink, type FeedMeta } from "./rss/render.ts";
+import { ANONYMOUS_NAME, bodyHtml, isFullItem, messageLink, publicKey, renderFeed, sharedLink, type FeedMeta } from "./rss/render.ts";
 import type { FeedEntry } from "./rss/parse.ts";
 import { renderPage } from "./page.ts";
 import { Session } from "./session.ts";
@@ -944,11 +944,12 @@ export class PublicistBot {
 		const author = item.anonymous ? ANONYMOUS_NAME : item.author_name ?? item.author_id;
 		const roomTitle = room?.title ?? item.room_id;
 		const permalink = links ? messageLink(this.config.server, item.room_id, item.message_id) : undefined;
-		const source = { ...(item.anonymous ? {} : { author_id: item.author_id }), author_name: author, room_title: roomTitle, room_id: item.room_id, message_id: item.message_id, ...(links ? { server: this.config.server } : {}) };
+		// An anonymous item says nothing of where its post is either.
+		const source = item.anonymous ? { author_name: author } : { author_id: item.author_id, author_name: author, room_title: roomTitle, room_id: item.room_id, message_id: item.message_id, ...(links ? { server: this.config.server } : {}) };
 		const shared = isFullItem(item) ? undefined : sharedLink(item.text, JSON.parse(item.embeds) as Embed[]);
 		const entry: FeedEntry = isFullItem(item)
 			? { key: item.message_id, link: permalink, apron: { ...source, text: item.text, format: item.format } }
-			: { key: item.message_id, title: shared?.title ?? shared?.url ?? `${author} in ${roomTitle}`, link: shared?.url ?? permalink, summary: shared?.description, author, apron: source };
+			: { key: item.message_id, title: shared?.title ?? shared?.url ?? (item.anonymous ? `Shared by ${author}` : `${author} in ${roomTitle}`), link: shared?.url ?? permalink, summary: shared?.description, author, apron: source };
 		const text = formatEntry(entry, this.feedTitle(), this.config.feedAccess === "public" && publicUrl ? `${publicUrl}/feed.xml` : undefined);
 		const existing = this.store.announcement(item.message_id);
 		if (existing?.text === text) return;
@@ -1313,9 +1314,23 @@ export class PublicistBot {
 			server: this.config.server,
 			guidPrefix: `${base}/#`,
 			itemLinks: this.config.itemLinks,
+			roomIds: this.config.roomIds,
 			ttlMinutes: 30,
 			generator: this.config.userAgent,
 		};
+	}
+
+	/**
+	 * A page's `before`: `<published_at>-<key>` of the last item of the page
+	 * before it, where the key is its public one (publicKey), so a page of an
+	 * anonymous item does not show its message_id. Null when absent or not one.
+	 */
+	private pageCursor(url: URL): { publishedAt: number; messageId: string; raw: string } | null {
+		const raw = url.searchParams.get("before") ?? "";
+		const match = /^(\d+)-(\d+|a-[0-9a-f-]{36})$/.exec(raw);
+		if (!match) return null;
+		const messageId = match[2].startsWith("a-") ? this.store.messageIdOf(match[2].slice(2)) : match[2];
+		return messageId ? { publishedAt: Number(match[1]), messageId, raw } : null;
 	}
 
 	/** Whether a request may read the feed: always when it is public, else with one of FEED_KEYS. */
@@ -1348,10 +1363,10 @@ export class PublicistBot {
 		const meta = this.feedMeta(url.origin);
 		// The feed shows the newest FEED_MAX_ITEMS; /archive.xml pages back through every item kept (RFC 5005 paged feed).
 		const archive = url.pathname === "/archive.xml";
-		const cursor = archive ? /^(\d+)-(\d+)$/.exec(url.searchParams.get("before") ?? "") : null;
-		if (archive && url.searchParams.has("before") && !cursor) return new Response("before must be <published_at>-<message_id>", { status: 400 });
+		const cursor = archive ? this.pageCursor(url) : null;
+		if (archive && url.searchParams.has("before") && !cursor) return new Response("before must be a page's cursor", { status: 400 });
 		const size = this.config.feedMaxItems;
-		const page = cursor ? this.store.itemsBefore(Number(cursor[1]), cursor[2], size + 1) : this.store.latestItems(size + 1);
+		const page = cursor ? this.store.itemsBefore(cursor.publishedAt, cursor.messageId, size + 1) : this.store.latestItems(size + 1);
 		const items = page.slice(0, size);
 		// A key given in the query goes on to the next page, which needs it as well.
 		const key = url.searchParams.get("key");
@@ -1362,10 +1377,10 @@ export class PublicistBot {
 			return target.toString();
 		};
 		const last = items.at(-1);
-		if (page.length > size && last) meta.nextUrl = pageUrl(`${last.published_at}-${last.message_id}`);
+		if (page.length > size && last) meta.nextUrl = pageUrl(`${last.published_at}-${publicKey(last)}`);
 		if (archive) {
 			meta.firstUrl = pageUrl();
-			meta.selfUrl = `${meta.link.replace(/\/$/, "")}/archive.xml${cursor ? `?before=${cursor[0]}` : ""}`;
+			meta.selfUrl = `${meta.link.replace(/\/$/, "")}/archive.xml${cursor ? `?before=${encodeURIComponent(cursor.raw)}` : ""}`;
 		}
 		const version = this.store.feedVersion();
 		const etag = `"${version}-${(await shortHash(JSON.stringify(meta))).slice(0, 8)}"`;
@@ -1401,10 +1416,10 @@ export class PublicistBot {
 		const isPublic = this.config.feedAccess === "public";
 		// A private feed's items only with a key; the page itself says what the feed is.
 		const reader = this.feedReader(request);
-		const cursor = /^(\d+)-(\d+)$/.exec(url.searchParams.get("before") ?? "");
-		if (url.searchParams.has("before") && !cursor) return new Response("before must be <published_at>-<message_id>", { status: 400 });
+		const cursor = this.pageCursor(url);
+		if (url.searchParams.has("before") && !cursor) return new Response("before must be a page's cursor", { status: 400 });
 		const size = this.config.feedMaxItems;
-		const page = !reader ? [] : cursor ? this.store.itemsBefore(Number(cursor[1]), cursor[2], size + 1) : this.store.latestItems(size + 1);
+		const page = !reader ? [] : cursor ? this.store.itemsBefore(cursor.publishedAt, cursor.messageId, size + 1) : this.store.latestItems(size + 1);
 		const items = page.slice(0, size);
 		const key = url.searchParams.get("key");
 		const pageUrl = (before?: string) => {
@@ -1422,7 +1437,7 @@ export class PublicistBot {
 			serverWebUrl: webUrl(this.config.server),
 			botName: this.store.getJson<User>("you")?.name || this.config.botName || DEFAULT_BOT_NAME,
 			feedUrl: isPublic ? `${base}/feed.xml` : undefined,
-			olderUrl: page.length > size && last ? pageUrl(`${last.published_at}-${last.message_id}`) : undefined,
+			olderUrl: page.length > size && last ? pageUrl(`${last.published_at}-${publicKey(last)}`) : undefined,
 			newestUrl: cursor ? pageUrl() : undefined,
 		});
 		const headers: Record<string, string> = {
