@@ -25,7 +25,7 @@ import { DEFAULT_BOT_NAME, isPublicOrigin, type Config } from "./config.ts";
 import { feedRequest, pollFeed, type PollOutcome } from "./rss/poll.ts";
 import { bodyHtml, isFullItem, messageLink, renderFeed, sharedLink, type FeedMeta } from "./rss/render.ts";
 import type { FeedEntry } from "./rss/parse.ts";
-import { renderPage } from "./page.ts";
+import { renderPage, type PageOptions } from "./page.ts";
 import { Session } from "./session.ts";
 import type { FeedRow, Item, Store } from "./store.ts";
 import { escapeHtml, escapeMarkdown, htmlToText, redactUrl, safeUrl, shortHash, truncate } from "./text.ts";
@@ -1202,7 +1202,6 @@ export class PublicistBot {
 		const url = new URL(request.url);
 		const meta = this.feedMeta(url.origin);
 		const base = meta.link.replace(/\/$/, "");
-		const isPublic = this.config.feedAccess === "public";
 		// A private feed's items only with a key; the page itself says what the feed is.
 		const reader = this.feedReader(request);
 		const cursor = /^(\d+)-(\d+)$/.exec(url.searchParams.get("before") ?? "");
@@ -1211,23 +1210,62 @@ export class PublicistBot {
 		const page = !reader ? [] : cursor ? this.store.itemsBefore(Number(cursor[1]), cursor[2], size + 1) : this.store.latestItems(size + 1);
 		const items = page.slice(0, size);
 		const key = url.searchParams.get("key");
-		const pageUrl = (before?: string) => {
+		const pageUrl = (before?: string, withKey = true) => {
 			const target = new URL(`${base}/`);
 			if (before !== undefined) target.searchParams.set("before", before);
-			if (key) target.searchParams.set("key", key);
+			if (key && withKey) target.searchParams.set("key", key);
 			return target.toString();
 		};
 		const last = items.at(-1);
-		const html = renderPage({
+		return this.pageResponse(request, {
 			meta,
 			items,
+			pageUrl: pageUrl(cursor?.[0], false),
+			olderUrl: page.length > size && last ? pageUrl(`${last.published_at}-${last.message_id}`) : undefined,
+			newestUrl: cursor ? pageUrl() : undefined,
+		});
+	}
+
+	/** The page of one published item, at `/posts/<message_id>`, which a link to it previews. */
+	servePost(request: Request, messageId: string): Response {
+		if (request.method !== "GET" && request.method !== "HEAD") return new Response("Method not allowed", { status: 405, headers: { Allow: "GET, HEAD" } });
+		this.learnPublicUrl(request);
+		const url = new URL(request.url);
+		// A private feed's post only with a key, and no word of whether it exists without one.
+		const item = this.feedReader(request) ? this.store.item(messageId) : undefined;
+		if (!item) return new Response("Not found", { status: 404, headers: { "Cache-Control": "no-store" } });
+		const meta = this.feedMeta(url.origin);
+		const base = meta.link.replace(/\/$/, "");
+		const home = new URL(`${base}/`);
+		const key = url.searchParams.get("key");
+		if (key) home.searchParams.set("key", key);
+		return this.pageResponse(request, { meta, items: [item], post: true, pageUrl: `${base}/posts/${encodeURIComponent(item.message_id)}`, newestUrl: home.toString() });
+	}
+
+	/** The server's avatar, for readers and browsers that ask for `/favicon.ico` without reading the page. */
+	serveFavicon(): Response {
+		const image = this.store.get("server_avatar");
+		if (!image) return new Response("Not found", { status: 404, headers: { "Cache-Control": "public, max-age=3600" } });
+		return new Response(null, { status: 302, headers: { Location: image, "Cache-Control": "public, max-age=86400" } });
+	}
+
+	private pageResponse(request: Request, options: Pick<PageOptions, "meta" | "items" | "pageUrl" | "olderUrl" | "newestUrl" | "post">): Response {
+		const isPublic = this.config.feedAccess === "public";
+		const base = options.meta.link.replace(/\/$/, "");
+		const key = new URL(request.url).searchParams.get("key");
+		const html = renderPage({
+			...options,
 			rooms: (roomId) => this.store.room(roomId),
 			serverTitle: this.store.get("server_title"),
 			serverWebUrl: webUrl(this.config.server),
 			botName: this.store.getJson<User>("you")?.name || this.config.botName || DEFAULT_BOT_NAME,
 			feedUrl: isPublic ? `${base}/feed.xml` : undefined,
-			olderUrl: page.length > size && last ? pageUrl(`${last.published_at}-${last.message_id}`) : undefined,
-			newestUrl: cursor ? pageUrl() : undefined,
+			// A key given in the query goes on to the post's page, which needs it as well.
+			postUrl: (item) => {
+				const target = new URL(`${base}/posts/${encodeURIComponent(item.message_id)}`);
+				if (key) target.searchParams.set("key", key);
+				return target.toString();
+			},
 		});
 		const headers: Record<string, string> = {
 			"Content-Type": "text/html; charset=utf-8",

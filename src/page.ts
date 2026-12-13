@@ -2,13 +2,17 @@
  * The bot's page at `/`: what the feed is, where it comes from, and the
  * feed's items as cards that look like the Apron client's messages (avatar,
  * name, @handle, room). Rendered on the server, with no script: the items
- * are the same as in feed.xml.
+ * are the same as in feed.xml. Each item also has a page of its own at
+ * `/posts/<message_id>`, so a link to one post previews that post.
+ *
+ * Like a blog's pages, each carries the server's avatar as its icon, a
+ * canonical URL, and Open Graph and Twitter card tags for link previews.
  */
 
 import type { Embed } from "./apron.ts";
 import type { Item } from "./store.ts";
 import { bodyHtml, embedImage, itemView, postedAt, type FeedMeta, type RoomInfo } from "./rss/render.ts";
-import { escapeHtml, safeUrl } from "./text.ts";
+import { escapeHtml, htmlToText, safeUrl, truncate } from "./text.ts";
 
 export interface PageOptions {
 	meta: FeedMeta;
@@ -25,6 +29,21 @@ export interface PageOptions {
 	olderUrl?: string;
 	/** On an older page: back to the newest items. */
 	newestUrl?: string;
+	/** This page's address, without a key: its canonical URL and og:url. */
+	pageUrl: string;
+	/** Where one item's own page is, for the link on its time. */
+	postUrl(item: Item): string;
+	/** The page of one post: its item is the only one shown, and the page's preview is that post's. */
+	post?: boolean;
+}
+
+/** What a link to a page previews: title, description and image (Open Graph). */
+interface Preview {
+	title: string;
+	description: string;
+	image?: { url: string; alt?: string };
+	/** An image of the post's own, shown large, rather than the server's icon. */
+	large?: boolean;
 }
 
 // Apron's design tokens (apron-web), light and dark, and the client's message parts: round 40px avatars, name, @handle.
@@ -71,7 +90,12 @@ code{font:13px ui-monospace,SFMono-Regular,Menlo,monospace}
 .empty{text-align:center;color:var(--ink-muted)}
 nav{display:flex;justify-content:space-between;margin-top:1rem}
 footer{margin-top:2.5rem;text-align:center;color:var(--ink-muted);font-size:13px}
+.time a{color:inherit;text-decoration:none}.time a:hover{color:var(--accent);text-decoration:underline}
+header a.home{color:inherit;text-decoration:none}
 `;
+
+// The page's background (--bg-000), for the browser's own bar.
+const THEME = `<meta name="theme-color" content="#ebe8e3" media="(prefers-color-scheme: light)"><meta name="theme-color" content="#10101a" media="(prefers-color-scheme: dark)">`;
 
 /** Up to two initials of a name, for an author without an avatar. */
 function initials(name: string): string {
@@ -112,7 +136,13 @@ function embedsHtml(embeds: readonly Embed[]): string {
 		.join("");
 }
 
-function card(meta: FeedMeta, item: Item, room: RoomInfo | undefined): string {
+/** The time a message was posted, for `<time datetime>`. */
+function isoTime(messageId: string): string | undefined {
+	const date = new Date(Number(messageId));
+	return Number.isNaN(date.getTime()) ? undefined : date.toISOString();
+}
+
+function card(meta: FeedMeta, item: Item, room: RoomInfo | undefined, postUrl: string): string {
 	const view = itemView(meta, item, room);
 	// An empty name shows as the user_id (§3.3.1).
 	const name = item.author_name || item.author_id;
@@ -126,11 +156,60 @@ function card(meta: FeedMeta, item: Item, room: RoomInfo | undefined): string {
 	// A shared link: only its preview, never the message's text.
 	else if (view.shared) content = ogCard(view.shared.url, view.shared.title, view.shared.description, view.shared.image ? { url: view.shared.image, alt: view.shared.alt } : undefined);
 	else content = `<p class="text">The link is gone from this message.</p>`;
-	return `<article class="card">
-<div class="top">${face}<div class="who"><span class="name">${escapeHtml(name)}</span><span class="handle">@${escapeHtml(item.author_id)}</span></div><div class="meta"><span class="chip"># ${escapeHtml(roomTitle)}</span><span class="time">${escapeHtml(postedAt(item.message_id))}</span></div></div>
+	const iso = isoTime(item.message_id);
+	const time = `<a href="${escapeHtml(postUrl)}" title="Link to this post">${iso ? `<time datetime="${iso}">${escapeHtml(postedAt(item.message_id))}</time>` : "Link"}</a>`;
+	return `<article class="card" id="${escapeHtml(item.message_id)}">
+<div class="top">${face}<div class="who"><span class="name">${escapeHtml(name)}</span><span class="handle">@${escapeHtml(item.author_id)}</span></div><div class="meta"><span class="chip"># ${escapeHtml(roomTitle)}</span><span class="time">${time}</span></div></div>
 ${content}
 <div class="bot"><span>${view.full ? "📣 Post" : "🔗 Shared link"}</span>${view.permalink ? `<a href="${escapeHtml(view.permalink)}">Open in Apron ↗</a>` : ""}</div>
 </article>`;
+}
+
+/** A post's link preview: its title, its text (or its link's description), and its own image where it has one. */
+export function postPreview(meta: FeedMeta, item: Item, room: RoomInfo | undefined): Preview {
+	const view = itemView(meta, item, room);
+	const author = item.author_name || item.author_id;
+	const where = room?.title ?? item.room_id;
+	let description: string;
+	if (view.full) {
+		description = htmlToText(bodyHtml(item.text, item.format));
+		// The title is the text's first line: the description goes on from there.
+		const rest = description.startsWith(view.title) ? description.slice(view.title.length).trim() : "";
+		if (rest) description = rest;
+	}
+	else if (view.shared) description = view.shared.description ?? view.shared.url;
+	else description = "";
+	description = truncate(description || `${view.full ? "Posted" : "Shared"} by ${author} in ${where}`, 200);
+	return { title: view.title, description, image: view.image, large: Boolean(view.image) };
+}
+
+/** The tags that say how a link to the page previews (Open Graph, Twitter), and the page's icon. */
+function headTags(options: PageOptions, preview: Preview): string {
+	const { meta } = options;
+	const tag = (property: string, content: string | undefined) => (content ? `<meta property="${property}" content="${escapeHtml(content)}">` : "");
+	const named = (name: string, content: string | undefined) => (content ? `<meta name="${name}" content="${escapeHtml(content)}">` : "");
+	const image = preview.image ?? (meta.image ? { url: meta.image } : undefined);
+	return [
+		`<meta name="description" content="${escapeHtml(preview.description)}">`,
+		`<link rel="canonical" href="${escapeHtml(options.pageUrl)}">`,
+		// The server's avatar: the tab's icon, and the one a phone keeps for the page.
+		meta.image ? `<link rel="icon" href="${escapeHtml(meta.image)}"><link rel="apple-touch-icon" href="${escapeHtml(meta.image)}">` : "",
+		THEME,
+		tag("og:type", options.post ? "article" : "website"),
+		tag("og:site_name", meta.title),
+		tag("og:title", preview.title),
+		tag("og:description", preview.description),
+		tag("og:url", options.pageUrl),
+		tag("og:image", image?.url),
+		tag("og:image:alt", image?.alt),
+		named("twitter:card", preview.large ? "summary_large_image" : "summary"),
+		named("twitter:title", preview.title),
+		named("twitter:description", preview.description),
+		named("twitter:image", image?.url),
+		named("generator", meta.generator),
+	]
+		.filter(Boolean)
+		.join("\n");
 }
 
 export function renderPage(options: PageOptions): string {
@@ -140,18 +219,23 @@ export function renderPage(options: PageOptions): string {
 	const host = options.serverWebUrl ? new URL(options.serverWebUrl).host : undefined;
 	const server = host ?? options.serverTitle ?? meta.title;
 	const serverLink = options.serverWebUrl ? `<a href="${escapeHtml(options.serverWebUrl)}">${escapeHtml(server)}</a>` : escapeHtml(server);
-	const cards = options.items.map((item) => card(meta, item, options.rooms(item.room_id)));
+	const cards = options.items.map((item) => card(meta, item, options.rooms(item.room_id), options.postUrl(item)));
+	const post = options.post ? options.items[0] : undefined;
+	const preview: Preview = post ? postPreview(meta, post, options.rooms(post.room_id)) : { title: meta.title, description: meta.description };
+	const pageTitle = post ? `${escapeHtml(preview.title)} · ${title}` : title;
 	const nav = options.olderUrl || options.newestUrl
-		? `<nav>${options.newestUrl ? `<a href="${escapeHtml(options.newestUrl)}">← Newest</a>` : "<span></span>"}${options.olderUrl ? `<a href="${escapeHtml(options.olderUrl)}">Older →</a>` : ""}</nav>`
+		? `<nav>${options.newestUrl ? `<a href="${escapeHtml(options.newestUrl)}">${post ? "← All posts" : "← Newest"}</a>` : "<span></span>"}${options.olderUrl ? `<a href="${escapeHtml(options.olderUrl)}">Older →</a>` : ""}</nav>`
 		: "";
+	// On a post's page, the header's name leads back to the feed.
+	const home = (html: string) => (post && options.newestUrl ? `<a class="home" href="${escapeHtml(options.newestUrl)}">${html}</a>` : html);
 	return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${title}</title>
-<meta name="description" content="${escapeHtml(meta.description)}">
+<title>${pageTitle}</title>
+${headTags(options, preview)}
 ${options.feedUrl ? `<link rel="alternate" type="application/rss+xml" title="${title}" href="${escapeHtml(options.feedUrl)}">` : `<meta name="robots" content="noindex">`}
 <style>${STYLE}</style>
 </head><body><div class="wrap">
-<header>${meta.image ? `<img src="${escapeHtml(meta.image)}" alt="">` : ""}<h1>${title}</h1><p>Feed of selectively published posts and links from ${serverLink}</p>
+<header>${home(`${meta.image ? `<img src="${escapeHtml(meta.image)}" alt="">` : ""}<h1>${title}</h1>`)}<p>Feed of selectively published posts and links from ${serverLink}</p>
 ${options.feedUrl ? `<p class="subscribe">Subscribe on your server or feed reader: <a href="${escapeHtml(options.feedUrl)}"><code>${escapeHtml(options.feedUrl)}</code></a></p>` : `<p class="subscribe">This feed is private. Its owner gives each reader a key.</p>`}</header>
 <main>
 ${cards.length ? cards.join("\n") : `<p class="empty">Nothing has been published yet.</p>`}

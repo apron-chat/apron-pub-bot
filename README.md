@@ -78,6 +78,12 @@ message, removes one. The feed links to older pages
 `GET /archive.xml?before=…`, each of `FEED_MAX_ITEMS` items, back to the first. A private feed's
 key in the query carries on to the next page.
 
+Each item also has a page of its own, `GET /posts/<message_id>`, which its time on the page
+links to. The pages carry what a blog's do: the server's avatar (from its `server` frame) as
+their icon, also at `GET /favicon.ico` for readers that ask there, a canonical URL, and Open
+Graph and Twitter card tags, so a link to the feed previews as the feed, and a link to a post
+as that post (its title, text or link description, and its own image where it has one).
+
 A full post's item has the message as HTML (Markdown rendered, raw HTML shown as text), with a
 title from its first line, and links to the message. Its embeds follow the text: an uploaded
 image itself (an `upload` embed whose file name is an image's), and for other embeds their
@@ -116,7 +122,7 @@ removed. Readers send the key either way:
 
 A private feed answers with `Cache-Control: private`, `X-Robots-Tag: noindex`, and
 `Referrer-Policy: no-referrer`, and the page at `/` does not link to it, and shows the items
-only with a key (`/?key=<key>`). The bot never says
+only with a key (`/?key=<key>`, also on a post's page). The bot never says
 a key in chat.
 
 When the bot follows a private feed, give it the credentials in the URL, such as
