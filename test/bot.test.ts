@@ -10,13 +10,13 @@ const RSS = (items: { guid: string; title: string }[]) => `<?xml version="1.0"?>
 ${items.map((item) => `<item><guid>${item.guid}</guid><title>${item.title}</title><link>https://blog.test/${item.guid}</link><description>About ${item.title}</description></item>`).join("\n")}
 </channel></rss>`;
 
-async function setup(env: Partial<Env> = {}, options: { triggers?: string[]; fetcher?: typeof fetch; before?: (apron: FakeApron) => void } = {}) {
+async function setup(env: Partial<Env> = {}, options: { triggers?: string[]; fetcher?: typeof fetch; before?: (apron: FakeApron) => void; now?: () => number } = {}) {
 	const apron = new FakeApron(await newSigner());
 	if (options.triggers) apron.triggers = options.triggers;
 	options.before?.(apron);
 	const store = memoryStore();
 	const logs: string[] = [];
-	const bot = new PublicistBot({ config: testConfig(env), store, sockets: apron.sockets, fetcher: options.fetcher, log: (line) => logs.push(line), random: () => 0.5 });
+	const bot = new PublicistBot({ config: testConfig(env), store, sockets: apron.sockets, fetcher: options.fetcher, now: options.now, log: (line) => logs.push(line), random: () => 0.5 });
 	await bot.tick();
 	apron.sent.length = 0;
 	return { apron, store, bot, logs };
@@ -203,10 +203,10 @@ describe("the trigger reactions", () => {
 	it("is registered with a filter for the publish emoji in every public room, and without it where refused", async () => {
 		const { apron } = await setup({ PUBLISH_EMOJI: ":publish:" }, { ...offered, before: (apron) => apron.capabilities.push("ext:push_filters") });
 		expect(apron.pushRegistrations).toEqual([
-			{ kind: "webhook", url: "https://bot.test/apron", triggers: ["mentions", "reactions"], mode: "full", ext: { push_filters: { reactions: { emojis: [":publish:", "🔗"], all_public_rooms: true } } } },
+			{ kind: "webhook", url: "https://bot.test/apron", triggers: ["mentions", "reactions"], mode: "full", ext: { push_filters: { reactions: { emojis: [":publish:", "🔗", "🥷"], all_public_rooms: true } } } },
 		]);
 		const { apron: strict, logs } = await setup({}, { ...offered, before: (apron) => (apron.capabilities.push("ext:push_filters"), (apron.denyAllPublicRooms = true)) });
-		expect(strict.pushRegistrations.map((params) => params.ext)).toEqual([{ push_filters: { reactions: { emojis: ["📣", "🔗"] } } }]);
+		expect(strict.pushRegistrations.map((params) => params.ext)).toEqual([{ push_filters: { reactions: { emojis: ["📣", "🔗", "🥷"] } } }]);
 		expect(logs.join("\n")).toContain("all_public_rooms is not allowed");
 		const { apron: plain } = await setup({}, offered);
 		expect(plain.pushRegistrations.map((params) => [params.triggers, params.ext])).toEqual([[["mentions", "reactions"], undefined]]);
@@ -297,7 +297,9 @@ describe("review fixes", () => {
 
 	it("applies a missed reaction from history even after a newer one of someone else's", async () => {
 		const { apron, bot, store } = await setup({}, offered);
-		const message = apron.post("bob", "general", { text: "Two publishers" });
+		apron.addUser({ user_id: "carol", name: "Carol" }, "carol-token");
+		apron.rooms.get("general")!.members.add("carol");
+		const message = apron.post("carol", "general", { text: "Two publishers" });
 		apron.react("alice", message.message_id!, ["📣"]); // its call is lost
 		const bobs = apron.react("bob", message.message_id!, ["📣"]);
 		apron.runResponse(await (await bot.handleWebhook(await apron.recordsCall({ messages: [message], reactions: [bobs] }))).text());
@@ -940,12 +942,12 @@ describe("consent", () => {
 	it("is registered for the answers on its own messages, and without that filter where the server lacks it", async () => {
 		const offered = { triggers: ["mentions", "replies", "private", "joined", "records", "reactions"] };
 		const { apron } = await setup(consent, { ...offered, before: (apron) => apron.capabilities.push("ext:push_filters") });
-		expect(apron.pushRegistrations.map((params) => params.ext)).toEqual([{ push_filters: { reactions: { emojis: ["📣", "🔗"], emojis_on_mine: ["👍", "👎", "🥷"], all_public_rooms: true } } }]);
+		expect(apron.pushRegistrations.map((params) => params.ext)).toEqual([{ push_filters: { reactions: { emojis: ["📣", "🔗", "🥷"], emojis_on_mine: ["👍", "👎", "🥷"], all_public_rooms: true } } }]);
 		const { apron: older, logs } = await setup(consent, { ...offered, before: (apron) => (apron.capabilities.push("ext:push_filters"), (apron.denyEmojisOnMine = true)) });
-		expect(older.pushRegistrations.map((params) => params.ext)).toEqual([{ push_filters: { reactions: { emojis: ["📣", "🔗"], all_public_rooms: true } } }]);
+		expect(older.pushRegistrations.map((params) => params.ext)).toEqual([{ push_filters: { reactions: { emojis: ["📣", "🔗", "🥷"], all_public_rooms: true } } }]);
 		expect(logs.join("\n")).toContain("emojis_on_mine is not a filter");
 		const { apron: off } = await setup({}, { ...offered, before: (apron) => apron.capabilities.push("ext:push_filters") });
-		expect(off.pushRegistrations.map((params) => params.ext)).toEqual([{ push_filters: { reactions: { emojis: ["📣", "🔗"], all_public_rooms: true } } }]);
+		expect(off.pushRegistrations.map((params) => params.ext)).toEqual([{ push_filters: { reactions: { emojis: ["📣", "🔗", "🥷"], all_public_rooms: true } } }]);
 	});
 
 	it("posts a question again on the next run when posting it failed", async () => {
@@ -1071,6 +1073,79 @@ describe("what the feed shows of rooms and posts", () => {
 		expect(page).not.toContain("untitled");
 		expect(page).toContain("Open the server ↗");
 		expect(page).not.toContain("room=");
+	});
+});
+
+describe("the author's say over their post (D3, D4, D5, D6)", () => {
+	const promptOf = (apron: FakeApron, messageId: string) => [...apron.messages.values()].find((message) => message.from.user_id === "pub" && (message.reply_to as { message_id: string } | undefined)?.message_id === messageId);
+
+	it("hides the name when the author adds 🥷 to their post later, and shows it again when they take it off", async () => {
+		const { apron, store, bot } = await setup({ CONSENT: "on" });
+		const message = apron.post("alice", "general", { text: "Mine, then anonymous" });
+		apron.react("alice", message.message_id!, ["📣"]);
+		await bot.tick();
+		expect(store.item(message.message_id!)?.anonymous).toBe(false);
+		apron.react("alice", message.message_id!, ["📣", "🥷"]);
+		await bot.tick();
+		expect(store.item(message.message_id!)?.anonymous).toBe(true);
+		apron.react("alice", message.message_id!, ["📣"]);
+		await bot.tick();
+		expect(store.item(message.message_id!)?.anonymous).toBe(false);
+	});
+
+	it("unpublishes the author's post when they take their 📣 off or react 👎, whoever else reacted", async () => {
+		const { apron, store, bot } = await setup({ CONSENT: "on" });
+		const message = apron.post("alice", "general", { text: "Mine to take back" });
+		apron.react("alice", message.message_id!, ["📣"]);
+		await bot.tick();
+		apron.users.set("bob", { ...apron.users.get("bob")!, roles: ["admin"] });
+		apron.react("bob", message.message_id!, ["📣"]);
+		await bot.tick();
+		expect(store.item(message.message_id!)?.publishers.sort()).toEqual(["alice", "bob"]);
+		apron.react("alice", message.message_id!, []);
+		await bot.tick();
+		expect(store.item(message.message_id!)).toBeUndefined();
+
+		const other = apron.post("bob", "general", { text: "Published by Alice, then declined by Bob" });
+		apron.react("alice", other.message_id!, ["📣"]);
+		await bot.tick();
+		apron.react("bob", promptOf(apron, other.message_id!)!.message_id!, ["👍"]);
+		await bot.tick();
+		expect(store.item(other.message_id!)).toBeDefined();
+		// The question is gone (a moderator deleted it): Bob says no on the post itself.
+		apron.edit(promptOf(apron, other.message_id!)!.message_id!, { deleted: true, body: undefined });
+		await bot.tick();
+		expect(store.proposal(other.message_id!)).toBeUndefined();
+		apron.react("bob", other.message_id!, ["👎"]);
+		await bot.tick();
+		expect(store.item(other.message_id!)).toBeUndefined();
+		// The no holds: Alice's reaction again doesn't publish it, or ask Bob again.
+		apron.react("alice", other.message_id!, []);
+		await bot.tick();
+		apron.react("alice", other.message_id!, ["📣"]);
+		await bot.tick();
+		expect(store.item(other.message_id!)).toBeUndefined();
+		expect([...apron.messages.values()].filter((post) => post.from.user_id === "pub" && !post.deleted && (post.reply_to as { message_id: string } | undefined)?.message_id === other.message_id)).toEqual([]);
+		// Bob's own 📣 without the 👎 takes it back.
+		apron.react("bob", other.message_id!, ["📣"]);
+		await bot.tick();
+		expect(store.item(other.message_id!)).toBeDefined();
+	});
+
+	it("ends a proposal with no answer after 7 days, with its question", async () => {
+		let now = Date.now();
+		const { apron, store, bot } = await setup({ CONSENT: "on" }, { now: () => now });
+		const message = apron.post("bob", "general", { text: "Never answered" });
+		apron.react("alice", message.message_id!, ["📣"]);
+		await bot.tick();
+		const prompt = promptOf(apron, message.message_id!)!;
+		now += 6 * 24 * 60 * 60 * 1000;
+		await bot.tick();
+		expect(store.proposal(message.message_id!)).toBeDefined();
+		now += 2 * 24 * 60 * 60 * 1000;
+		await bot.tick();
+		expect(store.proposal(message.message_id!)).toBeUndefined();
+		expect(apron.messages.get(prompt.message_id!)?.deleted).toBe(true);
 	});
 });
 

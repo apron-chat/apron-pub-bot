@@ -405,7 +405,12 @@ export class Store {
 	/** Proposals whose prompt is not posted yet, as when posting it failed. */
 	unprompted(limit: number): Proposal[] {
 		// Fewest tries first, so a few that always fail don't hold up the rest; after 5, it's given up.
-		return this.sql.exec(`SELECT * FROM proposals WHERE prompt_id IS NULL AND prompt_tries < 5 ORDER BY prompt_tries, created_at LIMIT ?`, limit).toArray().map(proposalFrom);
+		return this.sql.exec(`SELECT * FROM proposals WHERE prompt_id IS NULL AND answer = 'pending' AND prompt_tries < 5 ORDER BY prompt_tries, created_at LIMIT ?`, limit).toArray().map(proposalFrom);
+	}
+
+	/** Proposals still waiting for an answer since before `before`, a few at a time. */
+	expiredProposals(before: number, limit = 20): Proposal[] {
+		return this.sql.exec(`SELECT * FROM proposals WHERE answer = 'pending' AND created_at < ? ORDER BY created_at LIMIT ?`, before, limit).toArray().map(proposalFrom);
 	}
 
 	saveProposal(proposal: Proposal): void {

@@ -23,7 +23,7 @@ The bot is a webhook bot, as in Apron's [bot recipe](https://github.com/shazow/a
 - The server calls the webhook for mentions, and for reactions with the trigger `reactions`.
   Where the server offers [`ext:push_filters`](https://github.com/shazow/apron/blob/main/extensions/ext_push_filters.md),
   as apron-server-cloudflare and apron-server-go do, the bot asks only for changes to the
-  publish emoji, in every public room too (`all_public_rooms`), so publishing is immediate
+  publish emoji and 🥷, in every public room too (`all_public_rooms`), so publishing is immediate
   without joining rooms, and for the consent answers on its own messages only
   (`emojis_on_mine`). A server without `emojis_on_mine` gets the publish emoji alone, and the
   answers come with the next run's history. A server that refuses `all_public_rooms` gets the
@@ -77,10 +77,16 @@ The feed's title, description, and image come from the server (its `title`, `des
   The reply names `ANNOUNCE_ROOM` where it is set, else the feed's title. A message of a bot,
   which cannot answer, and a message that its author reacted to themselves are published at
   once. When nobody wants the message published any more, or it is deleted, the bot deletes
-  its question.
-- Reacting 🥷 and then 📣 or 🔗 to your own message publishes it without your name. 🥷 added
-  after the publish reaction takes effect on the bot's next run, since only the publish emoji call
-  the webhook.
+  its question, but it keeps a 👎: asking again doesn't ask the author again. A question left
+  unanswered for 7 days ends, and goes. A question someone deletes ends its proposal: what is
+  published stays, and a new publish reaction asks again.
+- Reacting 🥷 and then 📣 or 🔗 to your own message publishes it without your name. React 🥷
+  first: feed readers may fetch the named version in between, and keep it. Adding or removing
+  🥷 on your published post later hides or shows your name again; the announcement is posted
+  anew rather than edited.
+- Your own post is yours to take back, whoever else reacted: taking your 📣/🔗 off, or reacting
+  👎 to it, unpublishes it. A 👎 holds until your own 📣 or 🔗 (without 👎) asks for it again.
+  👎 on a post doesn't call the webhook, so it takes effect on the bot's next run.
 - A message stays published while at least one person's reactions hold either emoji.
 - Edits to a published message update its feed item, and deleting the message removes it.
 - Private rooms and their threads never publish unless `PUBLISH_PRIVATE` is on.
