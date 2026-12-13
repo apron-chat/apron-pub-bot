@@ -32,6 +32,8 @@ export interface Env {
 	/** Secret: `name=key` pairs for a private feed. */
 	FEED_KEYS?: string;
 	ITEM_LINKS?: string;
+	/** Seconds that Cloudflare's cache keeps the public feed and page; 0: off. */
+	CACHE_SECONDS?: string;
 
 	FEEDS?: string;
 	POLL_MIN_MINUTES?: string;
@@ -75,6 +77,8 @@ export interface Config {
 	feedTitle?: string;
 	feedDescription?: string;
 	feedMaxItems: number;
+	/** Seconds that the edge cache keeps public feed pages and `/`; 0: off. */
+	cacheSeconds: number;
 	feedAccess: FeedAccess;
 	feedKeys: FeedKey[];
 	itemLinks: boolean;
@@ -181,6 +185,7 @@ export function loadConfig(env: Env): Config {
 		feedTitle: env.FEED_TITLE?.trim() || undefined,
 		feedDescription: env.FEED_DESCRIPTION?.trim() || undefined,
 		feedMaxItems: integer(env.FEED_MAX_ITEMS, 50, 1, 500),
+		cacheSeconds: integer(env.CACHE_SECONDS, 120, 0, 3600),
 		feedAccess: access,
 		feedKeys,
 		itemLinks,
