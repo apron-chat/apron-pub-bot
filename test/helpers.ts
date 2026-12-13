@@ -100,7 +100,9 @@ export class FakeApron {
 
 	post(userId: string, roomId: string, body: Message["body"]): Message {
 		const id = this.nextLog();
-		const message: Message = { message_id: id, log_id: id, room_id: roomId, from: { ...this.users.get(userId)! }, body };
+		// A recorded object: user_id and name only, as servers send it (§3.3.1).
+		const user = this.users.get(userId)!;
+		const message: Message = { message_id: id, log_id: id, room_id: roomId, from: { user_id: user.user_id, name: user.name }, body };
 		this.messages.set(id, message);
 		this.records.push({ kind: "message", record: message });
 		return message;

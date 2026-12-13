@@ -131,7 +131,7 @@ export function messageLink(server: string, roomId: string, messageId: string): 
 }
 
 /** When a message was posted: its message_id is the log_id of its creation, Unix epoch milliseconds (§2.1). */
-function postedAt(messageId: string): string {
+export function postedAt(messageId: string): string {
 	const date = new Date(Number(messageId));
 	if (Number.isNaN(date.getTime())) return "";
 	return `${date.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" })}, ${date.toISOString().slice(11, 16)} UTC`;
@@ -149,6 +149,10 @@ export interface ItemView {
 	html: string;
 	image?: { url: string; alt?: string };
 	full: boolean;
+	/** For the bot's page, which lays these out itself: the message's embeds, its first link (shared links), and its permalink. */
+	embeds: Embed[];
+	shared?: SharedLink;
+	permalink?: string;
 }
 
 /** How an item reads in the feed, and on the bot's page. */
@@ -183,7 +187,7 @@ export function itemView(meta: Pick<FeedMeta, "server" | "itemLinks">, item: Ite
 		title = `${author} in ${room?.title ?? item.room_id}`;
 		html = sharedBy;
 	}
-	return { title, link, html, image, full };
+	return { title, link, html, image, full, embeds, shared, permalink: meta.itemLinks ? permalink : undefined };
 }
 
 export function renderFeed(meta: FeedMeta, items: readonly Item[], rooms: (roomId: string) => RoomInfo | undefined): string {
