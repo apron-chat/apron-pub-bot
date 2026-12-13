@@ -929,3 +929,37 @@ describe("consent", () => {
 		expect(store.proposal(message.message_id!)?.prompt_id).toBe(promptOf(apron, message.message_id!)?.message_id);
 	});
 });
+
+describe("anonymous by the author's own reaction", () => {
+	it("publishes the author's own post without their name when their reactions hold 🥷 too", async () => {
+		const { apron, store, bot } = await setup();
+		const message = apron.post("alice", "general", { text: "Quietly mine" });
+		apron.react("alice", message.message_id!, ["🥷", "📣"]);
+		await bot.tick();
+		expect(store.item(message.message_id!)?.anonymous).toBe(true);
+		const feed = await (await feedXml(bot)).text();
+		expect(feed).toContain("Quietly mine");
+		expect(feed).not.toContain("Alice");
+		// Taking 🥷 off, with 📣 kept, shows the name again; someone else's 🥷 does not hide it.
+		apron.react("alice", message.message_id!, ["📣"]);
+		await bot.tick();
+		expect(store.item(message.message_id!)?.anonymous).toBe(false);
+		apron.users.set("bob", { ...apron.users.get("bob")!, roles: ["admin"] });
+		apron.react("bob", message.message_id!, ["🥷", "📣"]);
+		await bot.tick();
+		expect(store.item(message.message_id!)?.anonymous).toBe(false);
+	});
+
+	it("takes the author's 🥷 with their publish reaction as their anonymous answer to a proposal", async () => {
+		const { apron, store, bot } = await setup({ CONSENT: "on" });
+		apron.users.set("bob", { ...apron.users.get("bob")!, roles: ["admin"] });
+		const message = apron.post("bob", "general", { text: "Proposed, then mine" });
+		apron.react("alice", message.message_id!, ["📣"]);
+		await bot.tick();
+		expect(store.item(message.message_id!)).toBeUndefined();
+		apron.react("bob", message.message_id!, ["🥷", "📣"]);
+		await bot.tick();
+		expect(store.proposal(message.message_id!)?.answer).toBe("anonymous");
+		expect(store.item(message.message_id!)?.anonymous).toBe(true);
+	});
+});

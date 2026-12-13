@@ -704,12 +704,12 @@ export class PublicistBot {
 		// A proposal holds its publishers, published or not.
 		const proposal = this.store.proposal(set.message_id);
 		if (proposal) {
-			await this.onProposalReaction(proposal, set, from, wants, full, context);
+			await this.onProposalReaction(proposal, set, from, emojis, wants, full, context);
 			return;
 		}
 		const item = this.store.item(set.message_id);
 		if (!item) {
-			if (wants) await this.publish(set, from, full, context);
+			if (wants) await this.publish(set, from, emojis, full, context);
 			return;
 		}
 		const listed = item.publishers.includes(from.user_id);
@@ -717,7 +717,9 @@ export class PublicistBot {
 			// Only people who may publish keep a message published; others' reactions are ignored.
 			if (!listed && !(await this.hasRole(this.config.publishRoles, from, set.room_id, context))) return;
 			const others = item.full_publishers.filter((id) => id !== from.user_id);
-			await this.updateItem(item, { ...item, publishers: listed ? item.publishers : [...item.publishers, from.user_id], full_publishers: full ? [...others, from.user_id] : others }, context);
+			// The author's own reactions say whether it is anonymous: with ANONYMOUS_EMOJI among them, it is.
+			const anonymous = from.user_id === item.author_id ? this.wantsAnonymous(emojis) : item.anonymous;
+			await this.updateItem(item, { ...item, publishers: listed ? item.publishers : [...item.publishers, from.user_id], full_publishers: full ? [...others, from.user_id] : others, anonymous }, context);
 		} else if (listed) {
 			const publishers = item.publishers.filter((id) => id !== from.user_id);
 			if (publishers.length) {
@@ -739,15 +741,22 @@ export class PublicistBot {
 	// Consent (CONSENT)
 
 	/** A publisher's reaction to a proposed message: as for an item, its publishers change, and the proposal settles. */
-	private async onProposalReaction(proposal: Proposal, set: ReactionSet, from: User, wants: boolean, full: boolean, context: Context): Promise<void> {
+	private async onProposalReaction(proposal: Proposal, set: ReactionSet, from: User, emojis: string[], wants: boolean, full: boolean, context: Context): Promise<void> {
 		const listed = proposal.publishers.includes(from.user_id);
 		const others = proposal.full_publishers.filter((id) => id !== from.user_id);
 		if (wants) {
 			if (!listed && !(await this.hasRole(this.config.publishRoles, from, set.room_id, context))) return;
-			await this.settle({ ...proposal, publishers: listed ? proposal.publishers : [...proposal.publishers, from.user_id], full_publishers: full ? [...others, from.user_id] : others }, set.log_id, context);
+			// The author's own publish reaction with ANONYMOUS_EMOJI is their yes without their name, unless they said no.
+			const answer: Answer = from.user_id === proposal.author_id && proposal.answer !== "declined" && this.wantsAnonymous(emojis) ? "anonymous" : proposal.answer;
+			await this.settle({ ...proposal, answer, publishers: listed ? proposal.publishers : [...proposal.publishers, from.user_id], full_publishers: full ? [...others, from.user_id] : others }, set.log_id, context);
 		} else if (listed) {
 			await this.settle({ ...proposal, publishers: proposal.publishers.filter((id) => id !== from.user_id), full_publishers: others }, set.log_id, context);
 		}
+	}
+
+	/** Whether an author's own reactions on their message ask to publish it without their name. */
+	private wantsAnonymous(emojis: readonly string[]): boolean {
+		return hasEmoji(emojis, this.config.anonymousEmoji);
 	}
 
 	/** The author's reaction set on the bot's question: their answer. Anyone else's is not an answer. */
@@ -864,7 +873,7 @@ export class PublicistBot {
 		await this.announce(after, context);
 	}
 
-	private async publish(set: ReactionSet, from: User, full: boolean, context: Context): Promise<void> {
+	private async publish(set: ReactionSet, from: User, emojis: string[], full: boolean, context: Context): Promise<void> {
 		const roomId = set.room_id;
 		const refusal = await this.publishRefusal(roomId, from, context);
 		if (refusal) {
@@ -891,7 +900,8 @@ export class PublicistBot {
 			await this.propose(message, message.room_id ?? roomId, from, full, context);
 			return;
 		}
-		await this.createItem(message, message.room_id ?? roomId, [from.user_id], full ? [from.user_id] : [], false, set.log_id, context);
+		// The author's own ANONYMOUS_EMOJI next to their publish reaction: published without their name.
+		await this.createItem(message, message.room_id ?? roomId, [from.user_id], full ? [from.user_id] : [], author === from.user_id && this.wantsAnonymous(emojis), set.log_id, context);
 	}
 
 	/** Publishes a message: saves its item, confirms with the bot's reaction, and announces it. */

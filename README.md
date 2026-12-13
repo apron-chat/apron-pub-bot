@@ -66,11 +66,15 @@ The feed's title, description, and image come from the server (its `title`, `des
   Only the author's reactions to that reply count. 👍 publishes it, 🥷 publishes it without the
   author's name, avatar, or a link to the post (which would show them), and 👎 or no answer
   keeps it out. The author can change their answer at any time, and the feed follows. With
-  several, 👎 wins over 🥷, and 🥷 over 👍. The author's own publish reaction counts as yes.
+  several, 👎 wins over 🥷, and 🥷 over 👍. The author's own publish reaction counts as yes, and
+  with 🥷 among their reactions too, as yes without their name.
   The reply names `ANNOUNCE_ROOM` where it is set, else the feed's title. A message of a bot,
   which cannot answer, and a message that its author reacted to themselves are published at
   once. When nobody wants the message published any more, or it is deleted, the bot deletes
   its question.
+- Reacting 🥷 and then 📣 or 🔗 to your own message publishes it without your name. 🥷 added
+  after the publish reaction takes effect on the bot's next run, since only the publish emoji call
+  the webhook.
 - A message stays published while at least one person's reactions hold either emoji.
 - Edits to a published message update its feed item, and deleting the message removes it.
 - Private rooms and their threads never publish unless `PUBLISH_PRIVATE` is on.
