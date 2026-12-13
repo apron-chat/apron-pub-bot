@@ -916,6 +916,27 @@ describe("consent", () => {
 		expect(apron.messages.get(prompt.message_id!)?.deleted).toBe(true);
 	});
 
+	it("remembers a no, so asking again doesn't ask the author again", async () => {
+		const { apron, store, bot } = await setup(consent);
+		const message = apron.post("bob", "general", { text: "Not for the feed" });
+		apron.react("alice", message.message_id!, ["📣"]);
+		await bot.tick();
+		const prompt = promptOf(apron, message.message_id!)!;
+		apron.react("bob", prompt.message_id!, ["👎"]);
+		await bot.tick();
+		apron.react("alice", message.message_id!, []);
+		await bot.tick();
+		apron.react("alice", message.message_id!, ["📣"]);
+		await bot.tick();
+		const prompts = [...apron.messages.values()].filter((post) => post.from.user_id === "pub" && (post.reply_to as { message_id: string } | undefined)?.message_id === message.message_id);
+		expect(prompts.map((post) => [post.message_id, Boolean(post.deleted)])).toEqual([[prompt.message_id, false]]);
+		expect(store.item(message.message_id!)).toBeUndefined();
+		// Changing their mind publishes it.
+		apron.react("bob", prompt.message_id!, ["👍"]);
+		await bot.tick();
+		expect(store.item(message.message_id!)).toBeDefined();
+	});
+
 	it("is registered for the answers on its own messages, and without that filter where the server lacks it", async () => {
 		const offered = { triggers: ["mentions", "replies", "private", "joined", "records", "reactions"] };
 		const { apron } = await setup(consent, { ...offered, before: (apron) => apron.capabilities.push("ext:push_filters") });
@@ -946,6 +967,25 @@ describe("consent", () => {
 });
 
 describe("anonymous by the author's own reaction", () => {
+	it("posts the announcement anew, not as an edit, when 🥷 comes after 📣", async () => {
+		const { apron, store, bot } = await setup({ ANNOUNCE_ROOM: "news" }, { triggers: ["mentions"], before: (apron) => apron.addRoom({ room_id: "news", title: "News" }, ["alice"]) });
+		const announcements = () => [...apron.messages.values()].filter((message) => message.room_id === "news" && message.from.user_id === "pub");
+		const message = apron.post("alice", "general", { text: "Named, then not" });
+		apron.react("alice", message.message_id!, ["📣"]);
+		await bot.tick();
+		const [named] = announcements();
+		expect(named.body?.text).toContain("Alice");
+		apron.react("alice", message.message_id!, ["📣", "🥷"]);
+		await bot.tick();
+		expect(store.item(message.message_id!)?.anonymous).toBe(true);
+		expect(apron.messages.get(named.message_id!)!.deleted).toBe(true);
+		const live = announcements().filter((post) => !post.deleted);
+		expect(live).toHaveLength(1);
+		expect(live[0].message_id).not.toBe(named.message_id);
+		expect(live[0].body?.text).toContain("> Named, then not");
+		expect(live[0].body?.text).not.toContain("Alice");
+	});
+
 	it("publishes the author's own post without their name when their reactions hold 🥷 too", async () => {
 		const { apron, store, bot } = await setup();
 		const message = apron.post("alice", "general", { text: "Quietly mine" });
@@ -1001,7 +1041,14 @@ describe("what the feed shows of rooms and posts", () => {
 		const after = await feedXml(bot, `https://bot.test/archive.xml?before=${store.item(older.message_id!)!.published_at}-a-${publicId}`);
 		expect(after.status).toBe(200);
 		expect(await after.text()).not.toContain("<item>");
-		expect((await feedXml(bot, "https://bot.test/archive.xml?before=1-a-00000000-0000-0000-0000-000000000000")).status).toBe(400);
+		// A key that names no item pages on from the millisecond alone, so guessing at the anonymous
+		// item's message_id at its published_at gives the same page whatever the guess.
+		expect((await feedXml(bot, "https://bot.test/archive.xml?before=1-a-00000000-0000-0000-0000-000000000000")).status).toBe(200);
+		const at = store.item(older.message_id!)!.published_at;
+		const probe = async (id: string) => (await (await feedXml(bot, `https://bot.test/archive.xml?before=${at}-${id}`)).text()).replace(/before=[^"&]+/g, "");
+		const pages = await Promise.all(["0", older.message_id!, String(BigInt(older.message_id!) + 1n), "99999999999999999999"].map(probe));
+		expect(new Set(pages).size).toBe(1);
+		expect(pages[0]).not.toContain("Older, anonymous");
 	});
 
 	it("leaves room ids out with ROOM_IDS off, also from links, and keeps room titles", async () => {
@@ -1028,7 +1075,7 @@ describe("what the feed shows of rooms and posts", () => {
 });
 
 describe("role lists", () => {
-	it("keeps guests out with !guest, by their user_id, without reading anyone's roles", async () => {
+	it("keeps guests out with !guest, by their user_id, without reading their roles", async () => {
 		const { apron, store, bot } = await setup({ PUBLISH_ROLES: "!guest,!bot" });
 		apron.addUser({ user_id: "guest_7", name: "Guest 7" }, "guest-token");
 		apron.rooms.get("general")!.members.add("guest_7");
@@ -1039,8 +1086,27 @@ describe("role lists", () => {
 		await bot.tick();
 		expect(store.item(first.message_id!)).toBeUndefined();
 		expect(store.item(second.message_id!)).toBeDefined();
-		// No member listing for roles: only the published author's, for their avatar.
+		// !bot reads Bob's roles, once: the published author's avatar comes from the same listing.
 		expect(apron.sentBy("room_list").filter((frame) => frame.params.members).map((frame) => frame.params.user_id)).toEqual(["bob"]);
+	});
+
+	it("reads no one's roles for !guest alone", async () => {
+		const { apron, store, bot } = await setup({ PUBLISH_ROLES: "!guest" });
+		const message = apron.post("bob", "general", { text: "Picked by Bob" });
+		apron.react("bob", message.message_id!, ["📣"]);
+		await bot.tick();
+		expect(store.item(message.message_id!)).toBeDefined();
+		expect(apron.sentBy("room_list").filter((frame) => frame.params.members).map((frame) => frame.params.user_id)).toEqual(["bob"]);
+	});
+
+	it("keeps out a bot whose recorded object has no roles, with !bot", async () => {
+		const { apron, store, bot } = await setup({ PUBLISH_ROLES: "!guest,!bot" });
+		apron.addUser({ user_id: "otherbot", name: "Other bot", roles: ["bot"] }, "otherbot-token");
+		apron.rooms.get("general")!.members.add("otherbot");
+		const message = apron.post("bob", "general", { text: "Picked by a bot" });
+		apron.react("otherbot", message.message_id!, ["📣"]);
+		await bot.tick();
+		expect(store.item(message.message_id!)).toBeUndefined();
 	});
 
 	it("keeps out the holders of a !role, and needs one of the roles listed", async () => {
@@ -1075,5 +1141,32 @@ describe("FEED_ARCHIVE_MAX_ITEMS", () => {
 			await keeper.tick();
 		}
 		expect(all.latestItems(10)).toHaveLength(3);
+	});
+
+	it("forgets the proposal of a deleted item, so it isn't published again, and still retracts its announcement", async () => {
+		const { apron, store, bot } = await setup({ FEED_ARCHIVE_MAX_ITEMS: "1", CONSENT: "on", ANNOUNCE_ROOM: "news" }, { before: (apron) => apron.addRoom({ room_id: "news" }, ["alice"]) });
+		apron.addUser({ user_id: "carol", name: "Carol", roles: ["admin"] }, "carol-token");
+		apron.rooms.get("general")!.members.add("carol");
+		const old = apron.post("bob", "general", { text: "Old post" });
+		apron.react("alice", old.message_id!, ["📣"]);
+		apron.react("carol", old.message_id!, ["📣"]);
+		await bot.tick();
+		const prompt = [...apron.messages.values()].find((message) => (message.reply_to as { message_id: string } | undefined)?.message_id === old.message_id)!;
+		apron.react("bob", prompt.message_id!, ["👍"]);
+		await bot.tick();
+		expect(store.item(old.message_id!)).toBeDefined();
+		const announced = store.announcement(old.message_id!)!;
+		const newer = apron.post("alice", "general", { text: "Newer post" });
+		apron.react("alice", newer.message_id!, ["📣"]);
+		await bot.tick();
+		expect(store.item(old.message_id!)).toBeUndefined();
+		expect(store.proposal(old.message_id!)).toBeUndefined();
+		apron.react("carol", old.message_id!, []);
+		await bot.tick();
+		expect(store.item(old.message_id!)).toBeUndefined();
+		expect(store.item(newer.message_id!)).toBeDefined();
+		apron.edit(old.message_id!, { deleted: true, body: undefined });
+		await bot.tick();
+		expect(apron.messages.get(announced.announcement_id)!.deleted).toBe(true);
 	});
 });

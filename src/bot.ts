@@ -609,6 +609,8 @@ export class PublicistBot {
 			await this.deletePrompt(proposal, context);
 		}
 		const item = this.store.item(messageId);
+		// An item FEED_ARCHIVE_MAX_ITEMS deleted keeps its announcement, until its message is deleted.
+		if (!item && message.deleted && logIdAfter(message.log_id, messageId)) await this.retract(messageId, context);
 		if (item && logIdAfter(message.log_id, messageId)) {
 			if (message.deleted) {
 				this.store.deleteItem(messageId);
@@ -780,12 +782,14 @@ export class PublicistBot {
 	 */
 	private async settle(proposal: Proposal, logId: string, context: Context): Promise<void> {
 		const item = this.store.item(proposal.message_id);
-		if (!proposal.publishers.length) {
+		if (!proposal.publishers.length && proposal.answer !== "declined") {
 			this.store.deleteProposal(proposal.message_id);
 			if (item) await this.unpublish(proposal.message_id, logId, context);
 			await this.deletePrompt(proposal, context);
 			return;
 		}
+		// A no is kept, with its question, even with no one left who wants the post: asking for it
+		// again neither asks the author again nor publishes it, until they change their answer.
 		this.store.saveProposal(proposal);
 		const answer = proposal.answer === "pending" && proposal.publishers.includes(proposal.author_id) ? "accepted" : proposal.answer;
 		if (answer !== "accepted" && answer !== "anonymous") {
@@ -795,6 +799,12 @@ export class PublicistBot {
 		const anonymous = answer === "anonymous";
 		if (item) {
 			await this.updateItem(item, { ...item, publishers: proposal.publishers, full_publishers: proposal.full_publishers, anonymous }, context);
+			return;
+		}
+		// The room may have changed since the proposal: private now, or no longer in PUBLISH_ROOMS.
+		const refusal = await this.roomRefusal(proposal.room_id, context);
+		if (refusal) {
+			this.log(`not publishing ${proposal.message_id}: ${refusal}`);
 			return;
 		}
 		const message = context.messages.get(proposal.message_id) ?? (await this.readMessage(proposal.room_id, proposal.message_id, logId, context));
@@ -837,8 +847,7 @@ export class PublicistBot {
 			reply_to: { message_id: proposal.message_id },
 			body: { text, format: "markdown", mentions: [proposal.author_id] },
 		});
-		// Withdrawn meanwhile: the question goes again.
-		if (!result.message_id) return;
+		if (!result.message_id) throw new Error("the server gave the question no message_id");
 		if (!this.store.proposal(proposal.message_id)) {
 			await session.request("message", { message_id: result.message_id, room_id: proposal.room_id, deleted: true });
 			return;
@@ -853,6 +862,7 @@ export class PublicistBot {
 				await this.postPrompt(proposal, session);
 			} catch (error) {
 				this.log(`asking ${proposal.author_id} about ${proposal.message_id} failed: ${error instanceof Error ? error.message : String(error)}`);
+				this.store.promptFailed(proposal.message_id);
 				if (isRetryAfter(error)) return;
 			}
 		}
@@ -870,6 +880,11 @@ export class PublicistBot {
 		this.store.saveItem(after);
 		if (isFullItem(before) === isFullItem(after) && Boolean(before.anonymous) === Boolean(after.anonymous)) return;
 		this.store.bumpFeedVersion(this.now());
+		if (Boolean(before.anonymous) !== Boolean(after.anonymous)) {
+			// An edit would keep the earlier version in the room's log: the announcement is posted anew.
+			await this.retract(after.message_id, context);
+			if (this.store.announcement(after.message_id)) return;
+		}
 		await this.announce(after, context);
 	}
 
@@ -1041,9 +1056,11 @@ export class PublicistBot {
 	private async hasRole(roles: readonly string[], from: User, roomId: string, context: Context): Promise<boolean> {
 		const allowed = roles.filter((role) => !role.startsWith("!"));
 		const denied = roles.filter((role) => role.startsWith("!")).map((role) => role.slice(1));
-		if (denied.includes("guest") && /^guest_/.test(from.user_id)) return false;
-		const needsRoles = allowed.length > 0 || denied.some((role) => role !== "guest" && role !== "bot");
-		const user = needsRoles ? await this.currentUser(from, roomId, context) : context.users.get(from.user_id) ?? from;
+		if (denied.includes("guest") && /^guest_\d+$/.test(from.user_id)) return false;
+		// Only `!guest` reads no roles. Without roles to go by, a list that needs them keeps the person out.
+		const needsRoles = allowed.length > 0 || denied.some((role) => role !== "guest");
+		const user = needsRoles ? await this.lookUpUser(from, roomId, context) : context.users.get(from.user_id) ?? from;
+		if (!user) return false;
 		const userRoles = user.roles ?? [];
 		if (userRoles.includes("bot")) return false;
 		if (denied.some((role) => userRoles.includes(role))) return false;
@@ -1057,6 +1074,11 @@ export class PublicistBot {
 
 	/** A user's current object, with their roles: from the call, else the room's members; the recorded one where neither has it. */
 	private async currentUser(from: User, roomId: string, context: Context): Promise<User> {
+		return (await this.lookUpUser(from, roomId, context)) ?? from;
+	}
+
+	/** A user's current object from the call or the room's members; undefined where neither has it. */
+	private async lookUpUser(from: User, roomId: string, context: Context): Promise<User | undefined> {
 		const known = context.users.get(from.user_id);
 		if (known) return known;
 		// Recorded objects may leave roles out (§3.3.1): read the member's current object.
@@ -1071,7 +1093,7 @@ export class PublicistBot {
 			if (isRetryAfter(error)) throw error;
 			this.log(`room_list members ${roomId} failed: ${error instanceof Error ? error.message : String(error)}`);
 		}
-		return from;
+		return undefined;
 	}
 
 	/**
@@ -1339,12 +1361,10 @@ export class PublicistBot {
 	 * before it, where the key is its public one (publicKey), so a page of an
 	 * anonymous item does not show its message_id. Null when absent or not one.
 	 */
-	private pageCursor(url: URL): { publishedAt: number; messageId: string; raw: string } | null {
+	private pageCursor(url: URL): { publishedAt: number; key: string; raw: string } | null {
 		const raw = url.searchParams.get("before") ?? "";
 		const match = /^(\d+)-(\d+|a-[0-9a-f-]{36})$/.exec(raw);
-		if (!match) return null;
-		const messageId = match[2].startsWith("a-") ? this.store.messageIdOf(match[2].slice(2)) : match[2];
-		return messageId ? { publishedAt: Number(match[1]), messageId, raw } : null;
+		return match ? { publishedAt: Number(match[1]), key: match[2], raw } : null;
 	}
 
 	/** Whether a request may read the feed: always when it is public, else with one of FEED_KEYS. */
@@ -1380,7 +1400,7 @@ export class PublicistBot {
 		const cursor = archive ? this.pageCursor(url) : null;
 		if (archive && url.searchParams.has("before") && !cursor) return new Response("before must be a page's cursor", { status: 400 });
 		const size = this.config.feedMaxItems;
-		const page = cursor ? this.store.itemsBefore(cursor.publishedAt, cursor.messageId, size + 1) : this.store.latestItems(size + 1);
+		const page = cursor ? this.store.itemsBefore(cursor.publishedAt, cursor.key, size + 1) : this.store.latestItems(size + 1);
 		const items = page.slice(0, size);
 		// A key given in the query goes on to the next page, which needs it as well.
 		const key = url.searchParams.get("key");
@@ -1433,7 +1453,7 @@ export class PublicistBot {
 		const cursor = this.pageCursor(url);
 		if (url.searchParams.has("before") && !cursor) return new Response("before must be a page's cursor", { status: 400 });
 		const size = this.config.feedMaxItems;
-		const page = !reader ? [] : cursor ? this.store.itemsBefore(cursor.publishedAt, cursor.messageId, size + 1) : this.store.latestItems(size + 1);
+		const page = !reader ? [] : cursor ? this.store.itemsBefore(cursor.publishedAt, cursor.key, size + 1) : this.store.latestItems(size + 1);
 		const items = page.slice(0, size);
 		const key = url.searchParams.get("key");
 		const pageUrl = (before?: string) => {

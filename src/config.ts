@@ -204,6 +204,7 @@ export function loadConfig(env: Env): Config {
 	if (access === "private" && !feedKeys.length) throw new Error("FEED_ACCESS is private, but FEED_KEYS lists no key");
 	const answers = [env.ACCEPT_EMOJI?.trim() || "👍", env.DECLINE_EMOJI?.trim() || "👎", env.ANONYMOUS_EMOJI?.trim() || "🥷"] as const;
 	if (new Set(answers).size !== answers.length) throw new Error("ACCEPT_EMOJI, DECLINE_EMOJI and ANONYMOUS_EMOJI must differ");
+	if (answers.some((emoji) => emoji === publishEmoji || emoji === linkEmoji)) throw new Error("ACCEPT_EMOJI, DECLINE_EMOJI and ANONYMOUS_EMOJI must differ from PUBLISH_EMOJI and LINK_EMOJI");
 	return {
 		server,
 		token: env.BOT_TOKEN.trim(),

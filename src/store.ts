@@ -59,6 +59,7 @@ const SCHEMA = [
 		full_publishers TEXT NOT NULL DEFAULT '[]',
 		answer TEXT NOT NULL DEFAULT 'pending',
 		prompt_id TEXT,
+		prompt_tries INTEGER NOT NULL DEFAULT 0,
 		created_at INTEGER NOT NULL
 	)`,
 	`CREATE INDEX IF NOT EXISTS proposals_prompt ON proposals (prompt_id)`,
@@ -176,6 +177,8 @@ export class Store {
 		} catch {
 			sql.exec(`ALTER TABLE items ADD COLUMN public_id TEXT`);
 		}
+		// Archive pages past an anonymous item find it by its public id.
+		sql.exec(`CREATE INDEX IF NOT EXISTS items_public ON items (public_id)`);
 	}
 
 	get(key: string): string | undefined {
@@ -232,36 +235,48 @@ export class Store {
 		);
 	}
 
-	/** Deletes the oldest items past the newest `keep`, with their announcements' records; returns how many went. */
+	/**
+	 * Deletes the oldest items past the newest `keep`, with their proposals (so a
+	 * later reaction can't publish them again unasked); returns how many went.
+	 * Their announcements' records stay, so deleting a message still takes its
+	 * announcement down.
+	 */
 	pruneItems(keep: number): number {
-		const old = this.sql.exec(`SELECT message_id FROM items ORDER BY published_at DESC, message_id DESC LIMIT -1 OFFSET ?`, keep).toArray().map((row) => String(row.message_id));
+		const old = this.sql.exec(`SELECT message_id FROM items ORDER BY published_at DESC, rowid DESC LIMIT -1 OFFSET ?`, keep).toArray().map((row) => String(row.message_id));
 		for (const messageId of old) {
 			this.sql.exec(`DELETE FROM items WHERE message_id = ?`, messageId);
-			this.sql.exec(`DELETE FROM announcements WHERE message_id = ?`, messageId);
+			this.sql.exec(`DELETE FROM proposals WHERE message_id = ?`, messageId);
 		}
 		return old.length;
 	}
 
-	/** The message_id of the item that a public id stands for. */
-	messageIdOf(publicId: string): string | undefined {
-		const row = this.sql.exec(`SELECT message_id FROM items WHERE public_id = ?`, publicId).toArray()[0];
-		return row ? String(row.message_id) : undefined;
-	}
 
 	deleteItem(messageId: string): void {
 		this.sql.exec(`DELETE FROM items WHERE message_id = ?`, messageId);
 	}
 
 	latestItems(limit: number): Item[] {
-		return this.sql.exec(`SELECT * FROM items ORDER BY published_at DESC, message_id DESC LIMIT ?`, limit).toArray().map(itemFrom);
+		return this.sql.exec(`SELECT * FROM items ORDER BY published_at DESC, rowid DESC LIMIT ?`, limit).toArray().map(itemFrom);
 	}
 
-	/** The items after one in the feed's order (newest first): the archive's next page. */
-	itemsBefore(publishedAt: number, messageId: string, limit: number): Item[] {
-		return this.sql
-			.exec(`SELECT * FROM items WHERE published_at < ? OR (published_at = ? AND message_id < ?) ORDER BY published_at DESC, message_id DESC LIMIT ?`, publishedAt, publishedAt, messageId, limit)
-			.toArray()
-			.map(itemFrom);
+	/**
+	 * The items after one in the feed's order (newest first): the archive's
+	 * next page. `key` is the item's public key (publicKey): a named item's
+	 * message_id, or an anonymous item's `a-<public_id>`. Items published in
+	 * the same millisecond are ordered by when the bot saved them, never by
+	 * message_id, and a key that names no item there (one unpublished since,
+	 * or made up) pages on from the millisecond alone: so a cursor can't be
+	 * used to guess an anonymous item's message_id.
+	 */
+	itemsBefore(publishedAt: number, key: string, limit: number): Item[] {
+		const anonymous = key.startsWith("a-");
+		const at = this.sql
+			.exec(`SELECT rowid FROM items WHERE published_at = ? AND ${anonymous ? "public_id = ?" : "anonymous = 0 AND message_id = ?"}`, publishedAt, anonymous ? key.slice(2) : key)
+			.toArray()[0];
+		const rows = at
+			? this.sql.exec(`SELECT * FROM items WHERE published_at < ? OR (published_at = ? AND rowid < ?) ORDER BY published_at DESC, rowid DESC LIMIT ?`, publishedAt, publishedAt, Number(at.rowid), limit)
+			: this.sql.exec(`SELECT * FROM items WHERE published_at < ? ORDER BY published_at DESC, rowid DESC LIMIT ?`, publishedAt, limit);
+		return rows.toArray().map(itemFrom);
 	}
 
 	/** Changes on each publish, edit, and unpublish, for the feed's ETag. */
@@ -389,7 +404,8 @@ export class Store {
 
 	/** Proposals whose prompt is not posted yet, as when posting it failed. */
 	unprompted(limit: number): Proposal[] {
-		return this.sql.exec(`SELECT * FROM proposals WHERE prompt_id IS NULL ORDER BY created_at LIMIT ?`, limit).toArray().map(proposalFrom);
+		// Fewest tries first, so a few that always fail don't hold up the rest; after 5, it's given up.
+		return this.sql.exec(`SELECT * FROM proposals WHERE prompt_id IS NULL AND prompt_tries < 5 ORDER BY prompt_tries, created_at LIMIT ?`, limit).toArray().map(proposalFrom);
 	}
 
 	saveProposal(proposal: Proposal): void {
@@ -400,6 +416,11 @@ export class Store {
 			   answer = excluded.answer, prompt_id = excluded.prompt_id`,
 			proposal.message_id, proposal.room_id, proposal.author_id, proposal.proposer_id, JSON.stringify(proposal.publishers), JSON.stringify(proposal.full_publishers), proposal.answer, proposal.prompt_id, proposal.created_at,
 		);
+	}
+
+	/** A question that failed to post: tried again later, after the others. */
+	promptFailed(messageId: string): void {
+		this.sql.exec(`UPDATE proposals SET prompt_tries = prompt_tries + 1 WHERE message_id = ?`, messageId);
 	}
 
 	deleteProposal(messageId: string): void {
