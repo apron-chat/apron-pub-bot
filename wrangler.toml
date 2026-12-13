@@ -38,6 +38,12 @@ PUBLISH_EMOJI = "📣"
 # A reaction that publishes only the message's first link, with its preview; "none": off.
 LINK_EMOJI = "🔗"
 CONFIRM_EMOJI = "✅"
+# Ask a message's author before publishing it for someone else; they answer with these reactions
+# to the bot's question: yes, no, or yes without their name.
+CONSENT = "true"
+ACCEPT_EMOJI = "👍"
+DECLINE_EMOJI = "👎"
+ANONYMOUS_EMOJI = "🥷"
 # Comma-separated room_ids to publish from; empty: any public room, and private rooms the bot is in.
 PUBLISH_ROOMS = ""
 PUBLISH_PRIVATE = "false"

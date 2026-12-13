@@ -7,7 +7,7 @@
 
 import type { Embed } from "./apron.ts";
 import type { Item } from "./store.ts";
-import { bodyHtml, embedImage, itemView, postedAt, type FeedMeta, type RoomInfo } from "./rss/render.ts";
+import { ANONYMOUS_NAME, bodyHtml, embedImage, itemView, postedAt, type FeedMeta, type RoomInfo } from "./rss/render.ts";
 import { escapeHtml, safeUrl } from "./text.ts";
 
 export interface PageOptions {
@@ -114,12 +114,13 @@ function embedsHtml(embeds: readonly Embed[]): string {
 
 function card(meta: FeedMeta, item: Item, room: RoomInfo | undefined): string {
 	const view = itemView(meta, item, room);
-	// An empty name shows as the user_id (§3.3.1).
-	const name = item.author_name || item.author_id;
-	const avatar = item.author_avatar && safeUrl(item.author_avatar);
-	const face = avatar?.startsWith("https:")
+	// An empty name shows as the user_id (§3.3.1); an anonymous item shows neither, nor the avatar.
+	const name = item.anonymous ? ANONYMOUS_NAME : item.author_name || item.author_id;
+	const avatar = !item.anonymous && item.author_avatar && safeUrl(item.author_avatar);
+	const face = avatar && avatar.startsWith("https:")
 		? `<img class="av" src="${escapeHtml(avatar)}" alt="">`
-		: `<span class="av ${colorClass(item.author_id)}" aria-hidden="true">${escapeHtml(initials(name))}</span>`;
+		: `<span class="av ${colorClass(item.anonymous ? ANONYMOUS_NAME : item.author_id)}" aria-hidden="true">${escapeHtml(item.anonymous ? "?" : initials(name))}</span>`;
+	const handle = item.anonymous ? "" : `<span class="handle">@${escapeHtml(item.author_id)}</span>`;
 	const roomTitle = room?.title ?? item.room_id;
 	let content: string;
 	if (view.full) content = `<div class="text">${bodyHtml(item.text, item.format)}</div>${embedsHtml(view.embeds)}`;
@@ -127,7 +128,7 @@ function card(meta: FeedMeta, item: Item, room: RoomInfo | undefined): string {
 	else if (view.shared) content = ogCard(view.shared.url, view.shared.title, view.shared.description, view.shared.image ? { url: view.shared.image, alt: view.shared.alt } : undefined);
 	else content = `<p class="text">The link is gone from this message.</p>`;
 	return `<article class="card">
-<div class="top">${face}<div class="who"><span class="name">${escapeHtml(name)}</span><span class="handle">@${escapeHtml(item.author_id)}</span></div><div class="meta"><span class="chip"># ${escapeHtml(roomTitle)}</span><span class="time">${escapeHtml(postedAt(item.message_id))}</span></div></div>
+<div class="top">${face}<div class="who"><span class="name">${escapeHtml(name)}</span>${handle}</div><div class="meta"><span class="chip"># ${escapeHtml(roomTitle)}</span><span class="time">${escapeHtml(postedAt(item.message_id))}</span></div></div>
 ${content}
 <div class="bot"><span>${view.full ? "📣 Post" : "🔗 Shared link"}</span>${view.permalink ? `<a href="${escapeHtml(view.permalink)}">Open in Apron ↗</a>` : ""}</div>
 </article>`;

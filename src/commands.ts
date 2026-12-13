@@ -47,6 +47,8 @@ export interface HelpOptions {
 	/** Absent when LINK_EMOJI is "none". */
 	linkEmoji?: string;
 	confirmEmoji: string;
+	/** The author's answers, where someone else's message waits for its author's consent (CONSENT). */
+	consent?: { accept: string; decline: string; anonymous: string };
 	/** Empty: anyone. */
 	publishRoles: readonly string[];
 	commandRoles: readonly string[];
@@ -78,6 +80,7 @@ export function helpText(options: HelpOptions): string {
 	if (!options.publishesHere) lines.push("- Messages in this room can't be published.");
 	lines.push(`- React ${options.publishEmoji} to publish the whole message, with its author${options.itemLinks ? " and a link back to it" : ""}.`);
 	if (options.linkEmoji) lines.push(`- React ${options.linkEmoji} to share only the first link in the message, with its preview.`);
+	if (options.consent) lines.push(`- Someone else's message waits for its author: I ask them, and they answer by reacting to my question with ${options.consent.accept} (yes), ${options.consent.decline} (no) or ${options.consent.anonymous} (yes, without their name). They can change their answer later.`);
 	lines.push(`- I confirm with ${options.confirmEmoji}. It stays published until everyone who reacted takes their reaction off.`);
 	if (options.announceRoom) lines.push(`- I also post what I publish in #${options.announceRoom}.`);
 	lines.push(

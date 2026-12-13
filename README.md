@@ -24,8 +24,10 @@ The bot is a webhook bot, as in Apron's [bot recipe](https://github.com/shazow/a
   Where the server offers [`ext:push_filters`](https://github.com/shazow/apron/blob/main/extensions/ext_push_filters.md),
   as apron-server-cloudflare and apron-server-go do, the bot asks only for changes to the
   publish emoji, in every public room too (`all_public_rooms`), so publishing is immediate
-  without joining rooms. A server that refuses `all_public_rooms` gets the emoji filter alone,
-  for the bot's rooms. On a server without `reactions`, the bot asks for `records`, every
+  without joining rooms, and for the consent answers on its own messages only
+  (`emojis_on_mine`). A server without `emojis_on_mine` gets the publish emoji alone, and the
+  answers come with the next run's history. A server that refuses `all_public_rooms` gets the
+  emoji filters alone, for the bot's rooms. On a server without `reactions`, the bot asks for `records`, every
   record of its rooms. The bot checks each call's Ed25519 signature, answers the endpoint
   verification, and answers in the response where it can.
 - Each cron run also lists the rooms, and reads `history` only where a room's log moved past
@@ -55,6 +57,20 @@ The feed's title, description, and image come from the server (its `title`, `des
   in the message, with the preview that the server fetched for it. A message without a link is
   not published that way. While anyone's reactions hold 📣, the item is the full post; once
   only 🔗 remains, it is the link again.
+- Someone else's message is published only with its author's consent (`CONSENT`, on by
+  default). The bot replies to the message, mentioning its author:
+
+  > @foo Your post was proposed for publishing via #news by @bar. React with 👍 to accept, 👎
+  > to decline, 🥷 to post the content anonymously.
+
+  Only the author's reactions to that reply count. 👍 publishes it, 🥷 publishes it without the
+  author's name, avatar, or a link to the post (which would show them), and 👎 or no answer
+  keeps it out. The author can change their answer at any time, and the feed follows. With
+  several, 👎 wins over 🥷, and 🥷 over 👍. The author's own publish reaction counts as yes.
+  The reply names `ANNOUNCE_ROOM` where it is set, else the feed's title. A message of a bot,
+  which cannot answer, and a message that its author reacted to themselves are published at
+  once. When nobody wants the message published any more, or it is deleted, the bot deletes
+  its question.
 - A message stays published while at least one person's reactions hold either emoji.
 - Edits to a published message update its feed item, and deleting the message removes it.
 - Private rooms and their threads never publish unless `PUBLISH_PRIVATE` is on.
@@ -201,6 +217,10 @@ For a custom emoji, add it to the server first (with `ext:emoji`, such as
 | `PUBLISH_EMOJI` | `📣` | The reaction that publishes the full post; an emoji or a custom emoji key |
 | `LINK_EMOJI` | `🔗` | The reaction that publishes only the post's first link, with its preview; `none`: off |
 | `CONFIRM_EMOJI` | `✅` | The bot's reaction on published messages |
+| `CONSENT` | `true` | Ask a message's author before publishing it for someone else; `false`: publish at once |
+| `ACCEPT_EMOJI` | `👍` | The author's answer that publishes their message |
+| `DECLINE_EMOJI` | `👎` | The author's answer that keeps their message out |
+| `ANONYMOUS_EMOJI` | `🥷` | The author's answer that publishes their message without their name |
 | `ANNOUNCE_ROOM` | | A `room_id` where the bot posts each message that it publishes, edits that post when the message is edited, and deletes it when the message is unpublished |
 | `PUBLISH_ROOMS` | any | Comma-separated `room_id`s to publish from and read (threads follow their room) |
 | `PUBLISH_PRIVATE` | `false` | Allow publishing from private rooms |

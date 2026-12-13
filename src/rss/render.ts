@@ -13,6 +13,14 @@ import type { Item } from "../store.ts";
 import { escapeHtml, escapeXml, safeUrl, titleFrom } from "../text.ts";
 import { APRON_NS } from "./parse.ts";
 
+/** How the feed and page name the author of an anonymous item (CONSENT). */
+export const ANONYMOUS_NAME = "Anonymous";
+
+/** The author's name as the feed shows it: none for an anonymous item. */
+export function authorName(item: Item): string {
+	return item.anonymous ? ANONYMOUS_NAME : item.author_name ?? item.author_id;
+}
+
 export interface FeedMeta {
 	title: string;
 	description: string;
@@ -157,7 +165,9 @@ export interface ItemView {
 
 /** How an item reads in the feed, and on the bot's page. */
 export function itemView(meta: Pick<FeedMeta, "server" | "itemLinks">, item: Item, room: RoomInfo | undefined): ItemView {
-	const author = item.author_name ?? item.author_id;
+	const author = authorName(item);
+	// An anonymous item does not link to the post, which shows its author.
+	meta = { ...meta, itemLinks: meta.itemLinks && !item.anonymous };
 	const permalink = messageLink(meta.server, item.room_id, item.message_id);
 	const embeds = JSON.parse(item.embeds) as Embed[];
 	const full = isFullItem(item);
@@ -215,15 +225,15 @@ export function renderFeed(meta: FeedMeta, items: readonly Item[], rooms: (roomI
 		if (link) out.push(`<link>${escapeXml(link)}</link>`);
 		out.push(`<guid isPermaLink="false">${escapeXml(`${meta.guidPrefix}${item.message_id}`)}</guid>`);
 		out.push(`<pubDate>${rfc822(item.published_at)}</pubDate>`);
-		out.push(`<dc:creator>${escapeXml(item.author_name ?? item.author_id)}</dc:creator>`);
+		out.push(`<dc:creator>${escapeXml(authorName(item))}</dc:creator>`);
 		// Media RSS: the preview image, which readers show as the item's thumbnail.
 		if (image) out.push(`<media:content url="${escapeXml(image.url)}" medium="image">${image.alt ? `<media:description type="plain">${escapeXml(image.alt)}</media:description>` : ""}</media:content>`, `<media:thumbnail url="${escapeXml(image.url)}"/>`);
 		if (room?.title) out.push(`<category>${escapeXml(room.title)}</category>`);
 		out.push(`<description>${escapeXml(html)}</description>`);
 		// Without item links, the feed leaves the server's address out too.
-		out.push(meta.itemLinks ? `<apron:message server="${escapeXml(meta.server)}" id="${escapeXml(item.message_id)}"/>` : `<apron:message id="${escapeXml(item.message_id)}"/>`);
+		out.push(meta.itemLinks && !item.anonymous ? `<apron:message server="${escapeXml(meta.server)}" id="${escapeXml(item.message_id)}"/>` : `<apron:message id="${escapeXml(item.message_id)}"/>`);
 		out.push(`<apron:room id="${escapeXml(item.room_id)}">${escapeXml(room?.title ?? item.room_id)}</apron:room>`);
-		out.push(`<apron:author id="${escapeXml(item.author_id)}">${escapeXml(item.author_name ?? item.author_id)}</apron:author>`);
+		if (!item.anonymous) out.push(`<apron:author id="${escapeXml(item.author_id)}">${escapeXml(authorName(item))}</apron:author>`);
 		if (full) out.push(`<apron:text format="${escapeXml(item.format)}">${escapeXml(item.text)}</apron:text>`);
 		out.push(`</item>`);
 	}

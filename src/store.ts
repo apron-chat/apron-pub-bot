@@ -50,6 +50,18 @@ const SCHEMA = [
 	`CREATE TABLE IF NOT EXISTS room_cursors (room_id TEXT PRIMARY KEY, log_id TEXT NOT NULL)`,
 	`CREATE TABLE IF NOT EXISTS reaction_seen (message_id TEXT NOT NULL, user_id TEXT NOT NULL, log_id TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (message_id, user_id))`,
 	`CREATE TABLE IF NOT EXISTS announcements (message_id TEXT PRIMARY KEY, room_id TEXT NOT NULL, announcement_id TEXT NOT NULL, text TEXT NOT NULL)`,
+	`CREATE TABLE IF NOT EXISTS proposals (
+		message_id TEXT PRIMARY KEY,
+		room_id TEXT NOT NULL,
+		author_id TEXT NOT NULL,
+		proposer_id TEXT NOT NULL,
+		publishers TEXT NOT NULL,
+		full_publishers TEXT NOT NULL DEFAULT '[]',
+		answer TEXT NOT NULL DEFAULT 'pending',
+		prompt_id TEXT,
+		created_at INTEGER NOT NULL
+	)`,
+	`CREATE INDEX IF NOT EXISTS proposals_prompt ON proposals (prompt_id)`,
 ];
 
 export interface Item {
@@ -67,6 +79,31 @@ export interface Item {
 	full_publishers: string[];
 	published_at: number;
 	updated_at: number;
+	/** The author asked to be left out (CONSENT's anonymous answer): the feed, page, and announcement show neither them nor a link to their post. */
+	anonymous?: boolean;
+}
+
+/** The author's answer to a proposal: none yet, yes, no, or yes without their name. */
+export type Answer = "pending" | "accepted" | "declined" | "anonymous";
+
+/**
+ * Someone else's message that people reacted to publish (CONSENT): the bot
+ * asked its author in a reply (`prompt_id`), and publishes it only while
+ * the author's answer is yes. It holds the publishers, as an item does,
+ * whether or not the message is published.
+ */
+export interface Proposal {
+	message_id: string;
+	room_id: string;
+	author_id: string;
+	/** Who reacted first, whom the prompt names. */
+	proposer_id: string;
+	publishers: string[];
+	full_publishers: string[];
+	answer: Answer;
+	/** The bot's reply that asks the author; null until it is posted. */
+	prompt_id: string | null;
+	created_at: number;
 }
 
 export interface FeedRow {
@@ -93,7 +130,21 @@ export interface RoomRow {
 }
 
 function itemFrom(row: Record<string, unknown>): Item {
-	return { ...(row as unknown as Item), publishers: JSON.parse(String(row.publishers)) as string[], full_publishers: JSON.parse(String(row.full_publishers ?? "[]")) as string[] };
+	return { ...(row as unknown as Item), publishers: JSON.parse(String(row.publishers)) as string[], full_publishers: JSON.parse(String(row.full_publishers ?? "[]")) as string[], anonymous: Boolean(row.anonymous) };
+}
+
+function proposalFrom(row: Record<string, unknown>): Proposal {
+	return {
+		message_id: String(row.message_id),
+		room_id: String(row.room_id),
+		author_id: String(row.author_id),
+		proposer_id: String(row.proposer_id),
+		publishers: JSON.parse(String(row.publishers)) as string[],
+		full_publishers: JSON.parse(String(row.full_publishers ?? "[]")) as string[],
+		answer: String(row.answer) as Answer,
+		prompt_id: row.prompt_id === null || row.prompt_id === undefined ? null : String(row.prompt_id),
+		created_at: Number(row.created_at),
+	};
 }
 
 export class Store {
@@ -111,6 +162,12 @@ export class Store {
 			sql.exec(`SELECT author_avatar FROM items LIMIT 0`);
 		} catch {
 			sql.exec(`ALTER TABLE items ADD COLUMN author_avatar TEXT`);
+		}
+		// Items from before CONSENT show their author.
+		try {
+			sql.exec(`SELECT anonymous FROM items LIMIT 0`);
+		} catch {
+			sql.exec(`ALTER TABLE items ADD COLUMN anonymous INTEGER NOT NULL DEFAULT 0`);
 		}
 	}
 
@@ -157,11 +214,11 @@ export class Store {
 
 	saveItem(item: Item): void {
 		this.sql.exec(
-			`INSERT INTO items (message_id, room_id, author_id, author_name, author_avatar, text, format, embeds, publishers, full_publishers, published_at, updated_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			`INSERT INTO items (message_id, room_id, author_id, author_name, author_avatar, text, format, embeds, publishers, full_publishers, published_at, updated_at, anonymous)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			 ON CONFLICT (message_id) DO UPDATE SET room_id = excluded.room_id, author_name = excluded.author_name, author_avatar = excluded.author_avatar, text = excluded.text,
-			   format = excluded.format, embeds = excluded.embeds, publishers = excluded.publishers, full_publishers = excluded.full_publishers, updated_at = excluded.updated_at`,
-			item.message_id, item.room_id, item.author_id, item.author_name, item.author_avatar ?? null, item.text, item.format, item.embeds, JSON.stringify(item.publishers), JSON.stringify(item.full_publishers), item.published_at, item.updated_at,
+			   format = excluded.format, embeds = excluded.embeds, publishers = excluded.publishers, full_publishers = excluded.full_publishers, updated_at = excluded.updated_at, anonymous = excluded.anonymous`,
+			item.message_id, item.room_id, item.author_id, item.author_name, item.author_avatar ?? null, item.text, item.format, item.embeds, JSON.stringify(item.publishers), JSON.stringify(item.full_publishers), item.published_at, item.updated_at, item.anonymous ? 1 : 0,
 		);
 	}
 
@@ -289,6 +346,38 @@ export class Store {
 
 	deleteAnnouncement(messageId: string): void {
 		this.sql.exec(`DELETE FROM announcements WHERE message_id = ?`, messageId);
+	}
+
+	// Proposals that wait for, or follow, their author's answer (CONSENT).
+
+	proposal(messageId: string): Proposal | undefined {
+		const row = this.sql.exec(`SELECT * FROM proposals WHERE message_id = ?`, messageId).toArray()[0];
+		return row ? proposalFrom(row) : undefined;
+	}
+
+	/** The proposal that a message of the bot's asks about. */
+	proposalByPrompt(promptId: string): Proposal | undefined {
+		const row = this.sql.exec(`SELECT * FROM proposals WHERE prompt_id = ?`, promptId).toArray()[0];
+		return row ? proposalFrom(row) : undefined;
+	}
+
+	/** Proposals whose prompt is not posted yet, as when posting it failed. */
+	unprompted(limit: number): Proposal[] {
+		return this.sql.exec(`SELECT * FROM proposals WHERE prompt_id IS NULL ORDER BY created_at LIMIT ?`, limit).toArray().map(proposalFrom);
+	}
+
+	saveProposal(proposal: Proposal): void {
+		this.sql.exec(
+			`INSERT INTO proposals (message_id, room_id, author_id, proposer_id, publishers, full_publishers, answer, prompt_id, created_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+			 ON CONFLICT (message_id) DO UPDATE SET room_id = excluded.room_id, publishers = excluded.publishers, full_publishers = excluded.full_publishers,
+			   answer = excluded.answer, prompt_id = excluded.prompt_id`,
+			proposal.message_id, proposal.room_id, proposal.author_id, proposal.proposer_id, JSON.stringify(proposal.publishers), JSON.stringify(proposal.full_publishers), proposal.answer, proposal.prompt_id, proposal.created_at,
+		);
+	}
+
+	deleteProposal(messageId: string): void {
+		this.sql.exec(`DELETE FROM proposals WHERE message_id = ?`, messageId);
 	}
 
 	// Where the bot last read each public room that it has not joined.

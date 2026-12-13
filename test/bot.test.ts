@@ -775,3 +775,157 @@ describe("feed commands and polling", () => {
 		expect(await ask("alice", "@pub feed add https://blog.test/feed.xml #secret")).toContain("post its new entries in #secret");
 	});
 });
+
+describe("consent", () => {
+	const consent = { CONSENT: "on" };
+	/** The bot's question about a message, as posted. */
+	const promptOf = (apron: FakeApron, messageId: string) => [...apron.messages.values()].find((message) => message.from.user_id === "pub" && (message.reply_to as { message_id: string } | undefined)?.message_id === messageId);
+
+	it("asks the author before it publishes someone else's message, and follows only the author's answer", async () => {
+		const { apron, store, bot } = await setup({ ...consent, ANNOUNCE_ROOM: "news" });
+		const message = apron.post("bob", "general", { text: "My secret plan" });
+		apron.react("alice", message.message_id!, ["📣"]);
+		await bot.tick();
+		expect(store.item(message.message_id!)).toBeUndefined();
+		const prompt = promptOf(apron, message.message_id!)!;
+		expect(prompt.body).toEqual({
+			text: "@bob Your post was proposed for publishing via #news by @alice. React with 👍 to accept, 👎 to decline, 🥷 to post the content anonymously.",
+			format: "markdown",
+			mentions: ["bob"],
+		});
+		expect(apron.sentBy("reactions")).toEqual([]);
+
+		// Someone else's answer is not the author's.
+		apron.react("alice", prompt.message_id!, ["👍"]);
+		await bot.tick();
+		expect(store.item(message.message_id!)).toBeUndefined();
+
+		// The author's yes publishes it, with their name, and the bot confirms on the message.
+		apron.react("bob", prompt.message_id!, ["👍"]);
+		await bot.tick();
+		expect(store.item(message.message_id!)).toMatchObject({ author_id: "bob", publishers: ["alice"], anonymous: false });
+		expect(apron.sentBy("reactions").map((frame) => [frame.params.message_id, frame.params.emojis])).toEqual([[message.message_id, ["✅"]]]);
+		let feed = await (await feedXml(bot)).text();
+		expect(feed).toContain("My secret plan");
+		expect(feed).toContain(`<apron:author id="bob">Bob</apron:author>`);
+
+		// Yes without the name: the feed, page, and announcement leave out the author and the link to the post.
+		apron.react("bob", prompt.message_id!, ["🥷"]);
+		await bot.tick();
+		expect(store.item(message.message_id!)?.anonymous).toBe(true);
+		feed = await (await feedXml(bot)).text();
+		expect(feed).toContain("My secret plan");
+		expect(feed).not.toContain("Bob");
+		expect(feed).not.toContain("apron:author");
+		expect(feed).not.toContain("link.apron.chat");
+		expect(feed).toContain("<dc:creator>Anonymous</dc:creator>");
+		const page = await bot.serveIndex(new Request("https://bot.test/")).text();
+		expect(page).toContain("My secret plan");
+		expect(page).not.toContain("Bob");
+		expect(page).not.toContain("@bob");
+		const announcement = apron.messages.get(store.announcement(message.message_id!)!.announcement_id)!;
+		expect(announcement.body?.text).toContain("**Anonymous** in *General*");
+		expect(announcement.body?.text).not.toContain("Bob");
+		expect(announcement.body?.text).not.toContain("link.apron.chat");
+
+		// No takes it down; no wins over yes when the set has both.
+		apron.react("bob", prompt.message_id!, ["👍", "👎"]);
+		await bot.tick();
+		expect(store.item(message.message_id!)).toBeUndefined();
+		expect(apron.sentBy("reactions").at(-1)?.params).toEqual({ message_id: message.message_id, emojis: [] });
+		expect(apron.messages.get(announcement.message_id!)?.deleted).toBe(true);
+
+		// Taking the answer off leaves it unpublished, waiting; yes again publishes it again.
+		apron.react("bob", prompt.message_id!, []);
+		await bot.tick();
+		expect(store.item(message.message_id!)).toBeUndefined();
+		apron.react("bob", prompt.message_id!, ["👍"]);
+		await bot.tick();
+		expect(store.item(message.message_id!)).toBeDefined();
+
+		// When nobody wants it published any more, the proposal and its question go.
+		apron.react("alice", message.message_id!, []);
+		await bot.tick();
+		expect(store.item(message.message_id!)).toBeUndefined();
+		expect(store.proposal(message.message_id!)).toBeUndefined();
+		expect(apron.messages.get(prompt.message_id!)?.deleted).toBe(true);
+	});
+
+	it("publishes the author's own message at once, and counts the author's own reaction as their yes", async () => {
+		const { apron, store, bot } = await setup(consent);
+		const own = apron.post("alice", "general", { text: "Mine to share" });
+		apron.react("alice", own.message_id!, ["📣"]);
+		await bot.tick();
+		expect(store.item(own.message_id!)).toBeDefined();
+		expect(promptOf(apron, own.message_id!)).toBeUndefined();
+
+		apron.users.set("bob", { ...apron.users.get("bob")!, roles: ["admin"] });
+		const theirs = apron.post("bob", "general", { text: "Bob's idea" });
+		apron.react("alice", theirs.message_id!, ["📣"]);
+		await bot.tick();
+		expect(store.item(theirs.message_id!)).toBeUndefined();
+		expect(promptOf(apron, theirs.message_id!)?.body?.text).toContain("to Test Chat by @alice");
+		apron.react("bob", theirs.message_id!, ["📣"]);
+		await bot.tick();
+		expect(store.item(theirs.message_id!)?.publishers).toEqual(["alice", "bob"]);
+	});
+
+	it("publishes a bot's message without asking, as a bot cannot answer", async () => {
+		const { apron, store, bot } = await setup(consent);
+		apron.addUser({ user_id: "rss", name: "RSS", roles: ["bot"] }, "rss-token");
+		apron.rooms.get("general")!.members.add("rss");
+		const message = apron.post("rss", "general", { text: "From a feed: https://blog.test/one" });
+		apron.react("alice", message.message_id!, ["📣"]);
+		await bot.tick();
+		expect(store.item(message.message_id!)).toBeDefined();
+		expect(promptOf(apron, message.message_id!)).toBeUndefined();
+	});
+
+	it("takes the answer from a webhook call, and withdraws the question when the message is deleted", async () => {
+		const { apron, store, bot } = await setup(consent, { triggers: ["mentions", "reactions"] });
+		const message = apron.post("bob", "general", { text: "Answer by webhook" });
+		const proposed = apron.react("alice", message.message_id!, ["📣"]);
+		apron.runResponse(await (await bot.handleWebhook(await apron.recordsCall({ reactions: [proposed] }))).text());
+		const prompt = promptOf(apron, message.message_id!)!;
+		expect(store.proposal(message.message_id!)?.prompt_id).toBe(prompt.message_id);
+
+		const answer = apron.react("bob", prompt.message_id!, ["👍"]);
+		const frames = apron.runResponse(await (await bot.handleWebhook(await apron.recordsCall({ messages: [prompt], reactions: [answer] }))).text());
+		expect(frames).toEqual([{ method: "reactions", id: `pub-${message.message_id}-${answer.log_id}`, params: { message_id: message.message_id, emojis: ["✅"] } }]);
+		expect(store.item(message.message_id!)).toBeDefined();
+
+		const deleted = apron.edit(message.message_id!, { deleted: true, body: undefined });
+		apron.runResponse(await (await bot.handleWebhook(await apron.recordsCall({ messages: [deleted] }))).text());
+		expect(store.item(message.message_id!)).toBeUndefined();
+		expect(store.proposal(message.message_id!)).toBeUndefined();
+		expect(apron.messages.get(prompt.message_id!)?.deleted).toBe(true);
+	});
+
+	it("is registered for the answers on its own messages, and without that filter where the server lacks it", async () => {
+		const offered = { triggers: ["mentions", "replies", "private", "joined", "records", "reactions"] };
+		const { apron } = await setup(consent, { ...offered, before: (apron) => apron.capabilities.push("ext:push_filters") });
+		expect(apron.pushRegistrations.map((params) => params.ext)).toEqual([{ push_filters: { reactions: { emojis: ["📣", "🔗"], emojis_on_mine: ["👍", "👎", "🥷"], all_public_rooms: true } } }]);
+		const { apron: older, logs } = await setup(consent, { ...offered, before: (apron) => (apron.capabilities.push("ext:push_filters"), (apron.denyEmojisOnMine = true)) });
+		expect(older.pushRegistrations.map((params) => params.ext)).toEqual([{ push_filters: { reactions: { emojis: ["📣", "🔗"], all_public_rooms: true } } }]);
+		expect(logs.join("\n")).toContain("emojis_on_mine is not a filter");
+		const { apron: off } = await setup({}, { ...offered, before: (apron) => apron.capabilities.push("ext:push_filters") });
+		expect(off.pushRegistrations.map((params) => params.ext)).toEqual([{ push_filters: { reactions: { emojis: ["📣", "🔗"], all_public_rooms: true } } }]);
+	});
+
+	it("posts a question again on the next run when posting it failed", async () => {
+		const { apron, store, bot } = await setup(consent);
+		const message = apron.post("bob", "general", { text: "Ask again" });
+		apron.react("alice", message.message_id!, ["📣"]);
+		const handle = apron.handle.bind(apron);
+		let failing = true;
+		apron.handle = (userId, method, params) => {
+			if (failing && method === "message" && !params.message_id) throw Object.assign(new Error("Slow down"), { code: -32002 });
+			return handle(userId, method, params);
+		};
+		await bot.tick();
+		expect(store.proposal(message.message_id!)?.prompt_id).toBeNull();
+		failing = false;
+		await bot.tick();
+		expect(store.proposal(message.message_id!)?.prompt_id).toBe(promptOf(apron, message.message_id!)?.message_id);
+	});
+});

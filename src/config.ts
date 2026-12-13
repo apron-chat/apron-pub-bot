@@ -24,6 +24,11 @@ export interface Env {
 	COMMAND_ROLES?: string;
 	/** A room_id where the bot posts each message as it publishes it. */
 	ANNOUNCE_ROOM?: string;
+	/** Whether someone else's message waits for its author's yes before it is published; on by default. */
+	CONSENT?: string;
+	ACCEPT_EMOJI?: string;
+	DECLINE_EMOJI?: string;
+	ANONYMOUS_EMOJI?: string;
 
 	FEED_TITLE?: string;
 	FEED_DESCRIPTION?: string;
@@ -73,6 +78,12 @@ export interface Config {
 	publishRoles: string[];
 	commandRoles: string[];
 	announceRoom?: string;
+	/** Whether the bot asks a message's author before it publishes someone else's reaction to it. */
+	consent: boolean;
+	/** The author's answers, as reactions to the bot's question. */
+	acceptEmoji: string;
+	declineEmoji: string;
+	anonymousEmoji: string;
 	/** Absent: the server's title (bot.ts feedTitle). */
 	feedTitle?: string;
 	feedDescription?: string;
@@ -168,6 +179,8 @@ export function loadConfig(env: Env): Config {
 	const linkEmoji = linkSetting.toLowerCase() === "none" ? undefined : linkSetting;
 	if (linkEmoji === publishEmoji) throw new Error("LINK_EMOJI must differ from PUBLISH_EMOJI");
 	if (access === "private" && !feedKeys.length) throw new Error("FEED_ACCESS is private, but FEED_KEYS lists no key");
+	const answers = [env.ACCEPT_EMOJI?.trim() || "👍", env.DECLINE_EMOJI?.trim() || "👎", env.ANONYMOUS_EMOJI?.trim() || "🥷"] as const;
+	if (new Set(answers).size !== answers.length) throw new Error("ACCEPT_EMOJI, DECLINE_EMOJI and ANONYMOUS_EMOJI must differ");
 	return {
 		server,
 		token: env.BOT_TOKEN.trim(),
@@ -182,6 +195,10 @@ export function loadConfig(env: Env): Config {
 		// The same people publish and change feeds, unless COMMAND_ROLES says otherwise.
 		commandRoles: env.COMMAND_ROLES?.trim() ? list(env.COMMAND_ROLES) : list(env.PUBLISH_ROLES),
 		announceRoom: env.ANNOUNCE_ROOM?.trim() || undefined,
+		consent: flag(env.CONSENT, true),
+		acceptEmoji: answers[0],
+		declineEmoji: answers[1],
+		anonymousEmoji: answers[2],
 		feedTitle: env.FEED_TITLE?.trim() || undefined,
 		feedDescription: env.FEED_DESCRIPTION?.trim() || undefined,
 		feedMaxItems: integer(env.FEED_MAX_ITEMS, 50, 1, 500),
