@@ -212,7 +212,7 @@ For a custom emoji, add it to the server first (with `ext:emoji`, such as
 | `FEED_ACCESS` | `public` | `public`, or `private` with `FEED_KEYS` |
 | `FEED_KEYS` | | Secret: `name=key` pairs; keys of at least 16 characters from `A-Za-z0-9_-` |
 | `ITEM_LINKS` | `true` | Link items to the message, with the server's address |
-| `CACHE_SECONDS` | `120` | Seconds (at most 3600) that Cloudflare's cache keeps the public feed, archive pages and `/` (custom domains only), so repeat requests skip the bot. Browsers may keep a copy as long again, so a change can take up to twice that to show. `0`: off. Requests with a key or Basic credentials are never cached |
+| `CACHE_SECONDS` | `30` | Seconds (at most 3600) that Cloudflare's cache keeps the public feed, archive pages and `/` (custom domains only), so repeat requests skip the bot. Browsers may keep a copy as long again, so a change can take up to twice that to show. `0`: off. Requests with a key or Basic credentials are never cached |
 | `FEEDS` | | JSON list of feeds from configuration: `[{"url": "…", "room_id": "…"}]` |
 | `POLL_MIN_MINUTES` | `60` | Shortest time between fetches of one feed (at least 15) |
 | `POLL_MAX_MINUTES` | `1440` | Longest backoff |
