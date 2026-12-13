@@ -615,15 +615,18 @@ export class PublicistBot {
 	/** Whether a snapshot of a published message shows anything other than its item: a call carries a reacted message's snapshot, unchanged. */
 	private contentChanged(item: Item, message: Message): boolean {
 		const content = this.itemContent(message);
-		return content.text !== item.text || content.format !== item.format || content.embeds !== item.embeds || content.author_name !== item.author_name || (message.room_id ?? item.room_id) !== item.room_id;
+		return content.text !== item.text || content.format !== item.format || content.embeds !== item.embeds || content.author_name !== item.author_name || content.author_avatar !== (item.author_avatar ?? null) || (message.room_id ?? item.room_id) !== item.room_id;
 	}
 
-	private itemContent(message: Message): Pick<Item, "text" | "format" | "embeds" | "author_name"> {
+	private itemContent(message: Message): Pick<Item, "text" | "format" | "embeds" | "author_name" | "author_avatar"> {
+		const avatar = safeUrl(message.from.avatar);
 		return {
 			text: message.body?.text ?? "",
 			format: message.body?.format === "markdown" ? "markdown" : "plain",
 			embeds: JSON.stringify((message.body?.embeds ?? []).map(({ kind, title, url, og }) => ({ kind, title, url, og }))),
 			author_name: message.from.name ?? null,
+			// Shown on the bot's page: https only, as the server avatar.
+			author_avatar: avatar?.startsWith("https:") ? avatar : null,
 		};
 	}
 

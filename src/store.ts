@@ -18,6 +18,7 @@ const SCHEMA = [
 		room_id TEXT NOT NULL,
 		author_id TEXT NOT NULL,
 		author_name TEXT,
+		author_avatar TEXT,
 		text TEXT NOT NULL,
 		format TEXT NOT NULL DEFAULT 'plain',
 		embeds TEXT NOT NULL DEFAULT '[]',
@@ -56,6 +57,8 @@ export interface Item {
 	room_id: string;
 	author_id: string;
 	author_name: string | null;
+	/** The author's avatar when the message was published or last edited: an https URL. */
+	author_avatar?: string | null;
 	text: string;
 	format: string;
 	embeds: string;
@@ -103,6 +106,12 @@ export class Store {
 			sql.exec(`ALTER TABLE items ADD COLUMN full_publishers TEXT NOT NULL DEFAULT '[]'`);
 			sql.exec(`UPDATE items SET full_publishers = publishers`);
 		}
+		// Items from before the page showed avatars have none.
+		try {
+			sql.exec(`SELECT author_avatar FROM items LIMIT 0`);
+		} catch {
+			sql.exec(`ALTER TABLE items ADD COLUMN author_avatar TEXT`);
+		}
 	}
 
 	get(key: string): string | undefined {
@@ -148,11 +157,11 @@ export class Store {
 
 	saveItem(item: Item): void {
 		this.sql.exec(
-			`INSERT INTO items (message_id, room_id, author_id, author_name, text, format, embeds, publishers, full_publishers, published_at, updated_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-			 ON CONFLICT (message_id) DO UPDATE SET room_id = excluded.room_id, author_name = excluded.author_name, text = excluded.text,
+			`INSERT INTO items (message_id, room_id, author_id, author_name, author_avatar, text, format, embeds, publishers, full_publishers, published_at, updated_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			 ON CONFLICT (message_id) DO UPDATE SET room_id = excluded.room_id, author_name = excluded.author_name, author_avatar = excluded.author_avatar, text = excluded.text,
 			   format = excluded.format, embeds = excluded.embeds, publishers = excluded.publishers, full_publishers = excluded.full_publishers, updated_at = excluded.updated_at`,
-			item.message_id, item.room_id, item.author_id, item.author_name, item.text, item.format, item.embeds, JSON.stringify(item.publishers), JSON.stringify(item.full_publishers), item.published_at, item.updated_at,
+			item.message_id, item.room_id, item.author_id, item.author_name, item.author_avatar ?? null, item.text, item.format, item.embeds, JSON.stringify(item.publishers), JSON.stringify(item.full_publishers), item.published_at, item.updated_at,
 		);
 	}
 

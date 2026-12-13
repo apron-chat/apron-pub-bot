@@ -7,6 +7,8 @@
 export interface User {
 	user_id: string;
 	name?: string;
+	/** Image URL (§4.8.7). */
+	avatar?: string;
 	roles?: string[];
 }
 
