@@ -69,7 +69,9 @@ The feed's title, description, and image come from the server (its `title`, `des
 ### The feed
 
 `GET /feed.xml` serves RSS 2.0 with the newest `FEED_MAX_ITEMS` messages, with `ETag` and
-`Last-Modified` for conditional requests. `GET /` is a small page that links to it. The bot
+`Last-Modified` for conditional requests. `GET /` is a page that says what the feed is, links
+to the chat server (its `APRON_SERVER` address, with https), and shows the feed's items as feed
+readers do, with `?before=` for older pages. The bot
 keeps every published message, however many the feed shows; only unpublishing, or deleting the
 message, removes one. The feed links to older pages
 ([RFC 5005](https://www.rfc-editor.org/rfc/rfc5005#section-3) paged feed, `<atom:link rel="next">`),
@@ -77,7 +79,9 @@ message, removes one. The feed links to older pages
 key in the query carries on to the next page.
 
 A full post's item has the message as HTML (Markdown rendered, raw HTML shown as text), with a
-title from its first line, and links to the message. A shared link's item has the link's
+title from its first line, and links to the message. Its embeds follow the text: an uploaded
+image itself (an `upload` embed whose file name is an image's), and for other embeds their
+preview image, title and description. A shared link's item has the link's
 preview (title, description) and links to it, and not the message's text. Both end with a line
 such as "Posted by Ada in General, Dec 11, 2026, 21:45 UTC · Original post", where "Original post"
 links to the message on link.apron.chat, and carry the preview image as Media RSS
@@ -111,7 +115,8 @@ removed. Readers send the key either way:
   key out of server logs.
 
 A private feed answers with `Cache-Control: private`, `X-Robots-Tag: noindex`, and
-`Referrer-Policy: no-referrer`, and the page at `/` does not link to it. The bot never says
+`Referrer-Policy: no-referrer`, and the page at `/` does not link to it, and shows the items
+only with a key (`/?key=<key>`). The bot never says
 a key in chat.
 
 When the bot follows a private feed, give it the credentials in the URL, such as

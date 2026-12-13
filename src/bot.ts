@@ -25,6 +25,7 @@ import { DEFAULT_BOT_NAME, isPublicOrigin, type Config } from "./config.ts";
 import { feedRequest, pollFeed, type PollOutcome } from "./rss/poll.ts";
 import { bodyHtml, isFullItem, messageLink, renderFeed, sharedLink, type FeedMeta } from "./rss/render.ts";
 import type { FeedEntry } from "./rss/parse.ts";
+import { renderPage } from "./page.ts";
 import { Session } from "./session.ts";
 import type { FeedRow, Item, Store } from "./store.ts";
 import { escapeHtml, escapeMarkdown, htmlToText, redactUrl, safeUrl, shortHash, truncate } from "./text.ts";
@@ -1159,26 +1160,70 @@ export class PublicistBot {
 		return new Response(request.method === "HEAD" ? null : body, { status: 200, headers });
 	}
 
+	/** The page at `/`: what the feed is, and its items, newest first; `?before=` pages back as /archive.xml does. */
 	serveIndex(request: Request): Response {
+		if (request.method !== "GET" && request.method !== "HEAD") return new Response("Method not allowed", { status: 405, headers: { Allow: "GET, HEAD" } });
 		this.learnPublicUrl(request);
-		const title = escapeHtml(this.feedTitle());
+		const url = new URL(request.url);
+		const meta = this.feedMeta(url.origin);
+		const base = meta.link.replace(/\/$/, "");
 		const isPublic = this.config.feedAccess === "public";
-		const feedUrl = escapeHtml(`${this.publicUrl() ?? new URL(request.url).origin}/feed.xml`);
-		const name = this.store.getJson<User>("you")?.name || this.config.botName || DEFAULT_BOT_NAME;
-		const html = `<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${title}</title>
-${isPublic ? `<link rel="alternate" type="application/rss+xml" title="${title}" href="${feedUrl}">` : `<meta name="robots" content="noindex">`}
-<style>body{font:16px/1.5 system-ui,sans-serif;max-width:40rem;margin:3rem auto;padding:0 1rem}</style>
-</head><body>
-<h1>${title}</h1>
-<p>${escapeHtml(this.feedDescription())}</p>
-${isPublic ? `<p>Subscribe: <a href="${feedUrl}">${feedUrl}</a></p>` : `<p>This feed is private. Its owner gives each reader a key.</p>`}
-<p><small>${escapeHtml(name)}, an <a href="https://github.com/apron-chat/apron-pub-bot">Apron</a> bot.</small></p>
-</body></html>`;
-		return new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8" } });
+		// A private feed's items only with a key; the page itself says what the feed is.
+		const reader = this.feedReader(request);
+		const cursor = /^(\d+)-(\d+)$/.exec(url.searchParams.get("before") ?? "");
+		if (url.searchParams.has("before") && !cursor) return new Response("before must be <published_at>-<message_id>", { status: 400 });
+		const size = this.config.feedMaxItems;
+		const page = !reader ? [] : cursor ? this.store.itemsBefore(Number(cursor[1]), cursor[2], size + 1) : this.store.latestItems(size + 1);
+		const items = page.slice(0, size);
+		const key = url.searchParams.get("key");
+		const pageUrl = (before?: string) => {
+			const target = new URL(`${base}/`);
+			if (before !== undefined) target.searchParams.set("before", before);
+			if (key) target.searchParams.set("key", key);
+			return target.toString();
+		};
+		const last = items.at(-1);
+		const roles = this.config.publishRoles;
+		const html = renderPage({
+			meta,
+			items,
+			rooms: (roomId) => this.store.room(roomId),
+			serverTitle: this.store.get("server_title"),
+			serverWebUrl: webUrl(this.config.server),
+			botName: this.store.getJson<User>("you")?.name || this.config.botName || DEFAULT_BOT_NAME,
+			publishEmoji: this.config.publishEmoji,
+			linkEmoji: this.config.linkEmoji,
+			publishers: roles.length ? `People with the role ${roles.length === 1 ? roles[0] : `${roles.slice(0, -1).join(", ")} or ${roles[roles.length - 1]}`}` : "People there",
+			feedUrl: isPublic ? `${base}/feed.xml` : undefined,
+			olderUrl: page.length > size && last ? pageUrl(`${last.published_at}-${last.message_id}`) : undefined,
+			newestUrl: cursor ? pageUrl() : undefined,
+		});
+		const headers: Record<string, string> = {
+			"Content-Type": "text/html; charset=utf-8",
+			// Chat text is shown here: no script, and nothing loaded but images and the page's own style.
+			"Content-Security-Policy": "default-src 'none'; img-src https: data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+			"X-Content-Type-Options": "nosniff",
+			"Cache-Control": isPublic ? "public, max-age=60" : "private, no-store",
+		};
+		if (!isPublic) {
+			headers["X-Robots-Tag"] = "noindex, nofollow";
+			headers["Referrer-Policy"] = "no-referrer";
+		}
+		return new Response(request.method === "HEAD" ? null : html, { headers });
 	}
 }
+
+/** Where people open an Apron server in a browser: its address with https (or http for ws). */
+export function webUrl(server: string): string | undefined {
+	try {
+		const url = new URL(server);
+		if (url.protocol !== "wss:" && url.protocol !== "ws:") return undefined;
+		return `${url.protocol === "wss:" ? "https:" : "http:"}//${url.host}/`;
+	} catch {
+		return undefined;
+	}
+}
+
 
 /** Whether a request was refused for a rate limit (`retry_after`, §1.3), to try again later. */
 function isRetryAfter(error: unknown): boolean {

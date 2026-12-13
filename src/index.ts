@@ -5,7 +5,7 @@
  * - `POST /apron`: the Apron server's webhook calls.
  * - `GET /feed.xml`: the published feed (also `/rss.xml` and `/feed`).
  * - `GET /archive.xml?before=…`: older pages of it, back to the first item.
- * - `GET /`: a small page that links to the feed.
+ * - `GET /`: a page that says what the feed is and shows its items (`?before=` pages back).
  * - cron: register, catch up, and poll the followed feeds.
  */
 

@@ -64,14 +64,35 @@ export function bodyHtml(text: string, format: string): string {
 	return `<p>${escapeHtml(text).replace(/\r?\n/g, "<br>")}</p>`;
 }
 
+const IMAGE_FILE = /\.(png|jpe?g|gif|webp|avif|svg)$/i;
+
+/**
+ * The picture to show for an embed: an uploaded image itself (§4.8.4), or
+ * else the preview in its `og.image` (§4.8.1), such as a link's or a file's.
+ */
+export function embedImage(embed: Embed): { url: string; alt?: string } | undefined {
+	const url = safeUrl(embed.url);
+	const alt = embed.og?.image?.alt ?? embed.title;
+	// Upload URLs are opaque (§4.8.2): the file name in its title says what it is.
+	if (embed.kind === "upload" && url && (IMAGE_FILE.test(embed.title ?? "") || IMAGE_FILE.test(new URL(url).pathname))) return { url, alt };
+	const preview = safeUrl(embed.og?.image?.url);
+	return preview ? { url: preview, alt } : undefined;
+}
+
+/** A message's embeds as HTML, in order: images shown, each linked to its embed; other embeds as links. */
 function embedsHtml(embeds: Embed[]): string {
 	const parts: string[] = [];
 	for (const embed of embeds) {
 		const url = safeUrl(embed.url);
-		const image = safeUrl(embed.og?.image?.url);
+		const image = embedImage(embed);
 		const title = embed.og?.title ?? embed.title ?? url;
-		if (image) parts.push(`<p><img src="${escapeHtml(image)}" alt="${escapeHtml(embed.og?.image?.alt ?? title ?? "")}"></p>`);
-		if (url) parts.push(`<p><a href="${escapeHtml(url)}">${escapeHtml(title ?? url)}</a></p>`);
+		const upload = embed.kind === "upload" && image?.url === url;
+		if (image) {
+			const img = `<img src="${escapeHtml(image.url)}" alt="${escapeHtml(image.alt ?? title ?? "")}">`;
+			parts.push(`<p>${url ? `<a href="${escapeHtml(url)}">${img}</a>` : img}</p>`);
+		}
+		// An uploaded image is all there is to it; anything else also gets its title, linked.
+		if (url && !upload) parts.push(`<p><a href="${escapeHtml(url)}">${escapeHtml(title ?? url)}</a>${embed.og?.description ? `<br>${escapeHtml(embed.og.description)}` : ""}</p>`);
 	}
 	return parts.join("");
 }
@@ -120,6 +141,51 @@ function rfc822(ms: number): string {
 	return new Date(ms).toUTCString();
 }
 
+export interface ItemView {
+	title: string;
+	/** Where the item points: the shared link, or the original post when ITEM_LINKS is on. */
+	link?: string;
+	/** The item as HTML, ending with its byline. */
+	html: string;
+	image?: { url: string; alt?: string };
+	full: boolean;
+}
+
+/** How an item reads in the feed, and on the bot's page. */
+export function itemView(meta: Pick<FeedMeta, "server" | "itemLinks">, item: Item, room: RoomInfo | undefined): ItemView {
+	const author = item.author_name ?? item.author_id;
+	const permalink = messageLink(meta.server, item.room_id, item.message_id);
+	const embeds = JSON.parse(item.embeds) as Embed[];
+	const full = isFullItem(item);
+	const shared = full ? undefined : sharedLink(item.text, embeds);
+	let title: string;
+	let html: string;
+	let link: string | undefined = meta.itemLinks ? permalink : undefined;
+	// Who wrote or shared it, where, when, and the link to the original post: last, so a reposting bot can tell it from a preview.
+	const byline = (verb: string) =>
+		`<p>${verb} by ${escapeHtml(author)} in ${escapeHtml(room?.title ?? item.room_id)}, ${escapeHtml(postedAt(item.message_id))}${meta.itemLinks ? ` · <a href="${escapeHtml(permalink)}">Original post</a>` : ""}</p>`;
+	const sharedBy = byline("Shared");
+	let image: { url: string; alt?: string } | undefined;
+	if (full) {
+		title = titleFrom(item.text) || embeds[0]?.title || `Message from ${author}`;
+		html = bodyHtml(item.text, item.format) + embedsHtml(embeds) + byline("Posted");
+		image = embeds.map(embedImage).find(Boolean);
+	} else if (shared) {
+		if (shared.image) image = { url: shared.image, alt: shared.alt };
+		// Only the link and its preview: the message's text stays in the chat.
+		link = shared.url;
+		title = shared.title || shared.url;
+		html = (shared.image ? `<p><img src="${escapeHtml(shared.image)}" alt="${escapeHtml(shared.alt ?? title)}"></p>` : "")
+			+ (shared.description ? `<p>${escapeHtml(shared.description)}</p>` : "")
+			+ sharedBy;
+	} else {
+		// The link is gone from the message: its author and room alone.
+		title = `${author} in ${room?.title ?? item.room_id}`;
+		html = sharedBy;
+	}
+	return { title, link, html, image, full };
+}
+
 export function renderFeed(meta: FeedMeta, items: readonly Item[], rooms: (roomId: string) => RoomInfo | undefined): string {
 	const updated = items.reduce((latest, item) => Math.max(latest, item.updated_at), 0);
 	const out: string[] = [
@@ -139,37 +205,7 @@ export function renderFeed(meta: FeedMeta, items: readonly Item[], rooms: (roomI
 	if (updated) out.push(`<lastBuildDate>${rfc822(updated)}</lastBuildDate>`);
 	for (const item of items) {
 		const room = rooms(item.room_id);
-		const author = item.author_name ?? item.author_id;
-		const permalink = messageLink(meta.server, item.room_id, item.message_id);
-		const embeds = JSON.parse(item.embeds) as Embed[];
-		const full = isFullItem(item);
-		const shared = full ? undefined : sharedLink(item.text, embeds);
-		let title: string;
-		let html: string;
-		let link: string | undefined = meta.itemLinks ? permalink : undefined;
-		// Who wrote or shared it, where, when, and the link to the original post: last, so a reposting bot can tell it from a preview.
-		const byline = (verb: string) =>
-			`<p>${verb} by ${escapeHtml(author)} in ${escapeHtml(room?.title ?? item.room_id)}, ${escapeHtml(postedAt(item.message_id))}${meta.itemLinks ? ` · <a href="${escapeHtml(permalink)}">Original post</a>` : ""}</p>`;
-		const sharedBy = byline("Shared");
-		let image: { url: string; alt?: string } | undefined;
-		if (full) {
-			title = titleFrom(item.text) || embeds[0]?.title || `Message from ${author}`;
-			html = bodyHtml(item.text, item.format) + embedsHtml(embeds) + byline("Posted");
-			const first = embeds.map((embed) => ({ url: safeUrl(embed.og?.image?.url), alt: embed.og?.image?.alt })).find((entry) => entry.url);
-			if (first?.url) image = { url: first.url, alt: first.alt };
-		} else if (shared) {
-			if (shared.image) image = { url: shared.image, alt: shared.alt };
-			// Only the link and its preview: the message's text stays in the chat.
-			link = shared.url;
-			title = shared.title || shared.url;
-			html = (shared.image ? `<p><img src="${escapeHtml(shared.image)}" alt="${escapeHtml(shared.alt ?? title)}"></p>` : "")
-				+ (shared.description ? `<p>${escapeHtml(shared.description)}</p>` : "")
-				+ sharedBy;
-		} else {
-			// The link is gone from the message: its author and room alone.
-			title = `${author} in ${room?.title ?? item.room_id}`;
-			html = sharedBy;
-		}
+		const { title, link, html, image, full } = itemView(meta, item, room);
 		out.push(`<item>`);
 		out.push(`<title>${escapeXml(title)}</title>`);
 		if (link) out.push(`<link>${escapeXml(link)}</link>`);
