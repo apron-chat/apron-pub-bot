@@ -173,8 +173,8 @@ export class PublicistBot {
 				// The newest server frame: a server MAY send one after sign-in, with more in it (§3.1).
 				this.saveServerInfo(conn.server ?? server);
 				this.reconcile(session);
-				await this.promptAgain(session);
 				await this.expireProposals(session);
+				await this.promptAgain(session);
 				await session.finish();
 			} finally {
 				session.close();
@@ -611,12 +611,14 @@ export class PublicistBot {
 			this.store.deleteProposal(messageId);
 			await this.deletePrompt(proposal, context);
 		}
-		// A deleted question (by a moderator, say) ends its proposal: what is published stays, and a
-		// new publish reaction asks again.
+		// A deleted question (by a moderator, say) ends a proposal still waiting, and a new publish
+		// reaction asks again. An answered one keeps its answer, which the author's reactions on the
+		// post can still change.
 		const asked = message.deleted ? this.store.proposalByPrompt(messageId) : undefined;
 		if (asked) {
-			this.log(`the question about ${asked.message_id} was deleted: the proposal ends`);
-			this.store.deleteProposal(asked.message_id);
+			this.log(`the question about ${asked.message_id} was deleted`);
+			if (this.decision(asked) === "pending") this.store.deleteProposal(asked.message_id);
+			else this.store.saveProposal({ ...asked, prompt_id: null });
 		}
 		const item = this.store.item(messageId);
 		// An item FEED_ARCHIVE_MAX_ITEMS deleted keeps its announcement, until its message is deleted.
@@ -726,10 +728,12 @@ export class PublicistBot {
 		}
 		const listed = item.publishers.includes(from.user_id);
 		if (from.user_id === item.author_id) {
-			// The author's DECLINE_EMOJI on their own post takes it out, whoever wants it, and is kept as their no.
+			// The author's DECLINE_EMOJI on their own post takes it out, whoever wants it. It's kept as their no, in a
+			// proposal without a question, which their own publish reaction (without the no) takes back.
 			if (hasEmoji(emojis, this.config.declineEmoji)) {
 				this.log(`${from.user_id} declined their own ${set.message_id}`);
-				this.store.saveProposal({ message_id: item.message_id, room_id: item.room_id, author_id: item.author_id, proposer_id: item.publishers[0] ?? from.user_id, publishers: item.publishers.filter((id) => id !== from.user_id), full_publishers: item.full_publishers.filter((id) => id !== from.user_id), answer: "declined", prompt_id: null, created_at: this.now() });
+				const others = item.publishers.filter((id) => id !== from.user_id);
+				this.store.saveProposal({ message_id: item.message_id, room_id: item.room_id, author_id: item.author_id, proposer_id: others[0] ?? from.user_id, publishers: others, full_publishers: item.full_publishers.filter((id) => id !== from.user_id), answer: "pending", post_answer: "declined", post_anonymous: this.wantsAnonymous(emojis), prompt_id: null, created_at: this.now() });
 				await this.unpublish(set.message_id, set.log_id, context);
 				return;
 			}
@@ -738,9 +742,9 @@ export class PublicistBot {
 				await this.unpublish(set.message_id, set.log_id, context);
 				return;
 			}
-			// ANONYMOUS_EMOJI alone, on a post others published, hides their name.
-			if (!wants && this.wantsAnonymous(emojis) && !item.anonymous) {
-				await this.updateItem(item, { ...item, anonymous: true }, context);
+			// Here only the author's own reactions make it anonymous: their current ones say whether it is.
+			if (!wants) {
+				if (this.wantsAnonymous(emojis) !== Boolean(item.anonymous)) await this.updateItem(item, { ...item, anonymous: this.wantsAnonymous(emojis) }, context);
 				return;
 			}
 		}
@@ -776,35 +780,37 @@ export class PublicistBot {
 		const listed = proposal.publishers.includes(from.user_id);
 		const others = proposal.full_publishers.filter((id) => id !== from.user_id);
 		if (from.user_id === proposal.author_id) {
-			// On their own post as on the question: DECLINE_EMOJI is no, and ANONYMOUS_EMOJI alone is yes without the name.
-			if (hasEmoji(emojis, this.config.declineEmoji)) {
-				if (proposal.answer !== "declined") await this.settle({ ...proposal, answer: "declined", publishers: proposal.publishers.filter((id) => id !== from.user_id), full_publishers: others }, set.log_id, context);
-				return;
-			}
-			if (!wants && this.wantsAnonymous(emojis) && proposal.answer !== "declined" && proposal.answer !== "anonymous") {
-				await this.settle({ ...proposal, answer: "anonymous" }, set.log_id, context);
-				return;
-			}
-			// Their publish reaction taken off withdraws the yes it gave.
-			if (listed && !wants) {
-				await this.settle({ ...proposal, answer: "pending", publishers: proposal.publishers.filter((id) => id !== from.user_id), full_publishers: others }, set.log_id, context);
-				return;
-			}
+			// The author's reactions on their own post are an answer too, kept apart from the one on the question.
+			const declined = hasEmoji(emojis, this.config.declineEmoji);
+			const publishes = wants && !declined;
+			const may = publishes && (listed || (await this.hasRole(this.config.publishRoles, from, set.room_id, context)));
+			await this.settle({
+				...proposal,
+				post_answer: declined ? "declined" : wants ? "yes" : "none",
+				post_anonymous: this.wantsAnonymous(emojis),
+				publishers: may ? (listed ? proposal.publishers : [...proposal.publishers, from.user_id]) : proposal.publishers.filter((id) => id !== from.user_id),
+				full_publishers: may && full ? [...others, from.user_id] : others,
+			}, set.log_id, context);
+			return;
 		}
 		if (wants) {
 			if (!listed && !(await this.hasRole(this.config.publishRoles, from, set.room_id, context))) return;
-			// The author's own publish reaction with ANONYMOUS_EMOJI is their yes without their name, unless they said
-			// no on the question. A no given on the post itself (no question) is taken back by this set, which lacks it.
-			const author = from.user_id === proposal.author_id;
-			const answer: Answer = !author ? proposal.answer
-				: proposal.answer === "declined" && proposal.prompt_id ? "declined"
-				: this.wantsAnonymous(emojis) ? "anonymous"
-				: proposal.answer === "declined" ? "accepted"
-				: proposal.answer;
-			await this.settle({ ...proposal, answer, publishers: listed ? proposal.publishers : [...proposal.publishers, from.user_id], full_publishers: full ? [...others, from.user_id] : others }, set.log_id, context);
+			await this.settle({ ...proposal, publishers: listed ? proposal.publishers : [...proposal.publishers, from.user_id], full_publishers: full ? [...others, from.user_id] : others }, set.log_id, context);
 		} else if (listed) {
 			await this.settle({ ...proposal, publishers: proposal.publishers.filter((id) => id !== from.user_id), full_publishers: others }, set.log_id, context);
 		}
+	}
+
+	/**
+	 * The author's decision, from their current answers on the question and on
+	 * the post: a no on either wins; else a yes on either publishes, without
+	 * their name where 🥷 is among either. Without CONSENT, no answer is a yes.
+	 */
+	private decision(proposal: Proposal): Answer {
+		if (proposal.answer === "declined" || proposal.post_answer === "declined") return "declined";
+		const yes = proposal.answer === "accepted" || proposal.answer === "anonymous" || proposal.post_answer === "yes" || !this.config.consent;
+		if (!yes) return "pending";
+		return proposal.answer === "anonymous" || proposal.post_anonymous ? "anonymous" : "accepted";
 	}
 
 	/** Whether an author's own reactions on their message ask to publish it without their name. */
@@ -833,7 +839,8 @@ export class PublicistBot {
 	 */
 	private async settle(proposal: Proposal, logId: string, context: Context): Promise<void> {
 		const item = this.store.item(proposal.message_id);
-		if (!proposal.publishers.length && proposal.answer !== "declined") {
+		const answer = this.decision(proposal);
+		if (!proposal.publishers.length && answer !== "declined") {
 			this.store.deleteProposal(proposal.message_id);
 			if (item) await this.unpublish(proposal.message_id, logId, context);
 			await this.deletePrompt(proposal, context);
@@ -842,7 +849,6 @@ export class PublicistBot {
 		// A no is kept, with its question, even with no one left who wants the post: asking for it
 		// again neither asks the author again nor publishes it, until they change their answer.
 		this.store.saveProposal(proposal);
-		const answer = proposal.answer === "pending" && proposal.publishers.includes(proposal.author_id) ? "accepted" : proposal.answer;
 		if (answer !== "accepted" && answer !== "anonymous") {
 			if (item) await this.unpublish(proposal.message_id, logId, context);
 			return;
@@ -881,6 +887,8 @@ export class PublicistBot {
 			publishers: [from.user_id],
 			full_publishers: full ? [from.user_id] : [],
 			answer: "pending",
+			post_answer: "none",
+			post_anonymous: false,
 			prompt_id: null,
 			created_at: this.now(),
 		};
@@ -908,6 +916,7 @@ export class PublicistBot {
 
 	/** Posts the questions that failed to post before, a few a run. */
 	private async promptAgain(session: Session): Promise<void> {
+		if (!this.config.consent) return;
 		for (const proposal of this.store.unprompted(PROMPTS_PER_RUN)) {
 			try {
 				await this.postPrompt(proposal, session);
@@ -922,15 +931,16 @@ export class PublicistBot {
 	/** Proposals with no answer after PROPOSAL_TTL_MS end, and their questions go. */
 	private async expireProposals(session: Session): Promise<void> {
 		for (const proposal of this.store.expiredProposals(this.now() - PROPOSAL_TTL_MS)) {
-			this.log(`no answer about ${proposal.message_id} in 7 days: the proposal ends`);
-			this.store.deleteProposal(proposal.message_id);
-			if (!proposal.prompt_id) continue;
 			try {
-				await session.request("message", { message_id: proposal.prompt_id, room_id: proposal.room_id, deleted: true });
+				// The question goes first: a failed delete keeps the proposal, for the next run.
+				if (proposal.prompt_id) await session.request("message", { message_id: proposal.prompt_id, room_id: proposal.room_id, deleted: true });
 			} catch (error) {
 				this.log(`deleting the question about ${proposal.message_id} failed: ${error instanceof Error ? error.message : String(error)}`);
 				if (isRetryAfter(error)) return;
+				continue;
 			}
+			this.log(`no answer about ${proposal.message_id} in 7 days: the proposal ends`);
+			this.store.deleteProposal(proposal.message_id);
 		}
 	}
 

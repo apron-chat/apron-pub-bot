@@ -1016,7 +1016,7 @@ describe("anonymous by the author's own reaction", () => {
 		expect(store.item(message.message_id!)).toBeUndefined();
 		apron.react("bob", message.message_id!, ["🥷", "📣"]);
 		await bot.tick();
-		expect(store.proposal(message.message_id!)?.answer).toBe("anonymous");
+		expect(store.proposal(message.message_id!)).toMatchObject({ answer: "pending", post_answer: "yes", post_anonymous: true });
 		expect(store.item(message.message_id!)?.anonymous).toBe(true);
 	});
 });
@@ -1112,10 +1112,10 @@ describe("the author's say over their post (D3, D4, D5, D6)", () => {
 		apron.react("bob", promptOf(apron, other.message_id!)!.message_id!, ["👍"]);
 		await bot.tick();
 		expect(store.item(other.message_id!)).toBeDefined();
-		// The question is gone (a moderator deleted it): Bob says no on the post itself.
+		// The question is gone (a moderator deleted it): Bob's yes stays, and he says no on the post itself.
 		apron.edit(promptOf(apron, other.message_id!)!.message_id!, { deleted: true, body: undefined });
 		await bot.tick();
-		expect(store.proposal(other.message_id!)).toBeUndefined();
+		expect(store.proposal(other.message_id!)).toMatchObject({ answer: "accepted", prompt_id: null });
 		apron.react("bob", other.message_id!, ["👎"]);
 		await bot.tick();
 		expect(store.item(other.message_id!)).toBeUndefined();
@@ -1130,6 +1130,46 @@ describe("the author's say over their post (D3, D4, D5, D6)", () => {
 		apron.react("bob", other.message_id!, ["📣"]);
 		await bot.tick();
 		expect(store.item(other.message_id!)).toBeDefined();
+	});
+
+	it("keeps the author's answers on the question and on the post apart: a no on either wins, 🥷 on either hides the name", async () => {
+		const { apron, store, bot } = await setup({ CONSENT: "on" });
+		const message = apron.post("bob", "general", { text: "Two places to answer" });
+		apron.react("alice", message.message_id!, ["📣"]);
+		await bot.tick();
+		const prompt = promptOf(apron, message.message_id!)!;
+		apron.react("bob", prompt.message_id!, ["👍"]);
+		await bot.tick();
+		expect(store.item(message.message_id!)?.anonymous).toBe(false);
+		// 🥷 on the post hides the name; taking it off shows it again.
+		apron.react("bob", message.message_id!, ["🥷"]);
+		await bot.tick();
+		expect(store.item(message.message_id!)?.anonymous).toBe(true);
+		apron.react("bob", message.message_id!, []);
+		await bot.tick();
+		expect(store.item(message.message_id!)?.anonymous).toBe(false);
+		// 👎 on the post wins over 👍 on the question, and another reaction on the question doesn't undo it.
+		apron.react("bob", message.message_id!, ["👎"]);
+		await bot.tick();
+		expect(store.item(message.message_id!)).toBeUndefined();
+		apron.react("bob", prompt.message_id!, ["👍", "❤️"]);
+		await bot.tick();
+		expect(store.item(message.message_id!)).toBeUndefined();
+		apron.react("bob", message.message_id!, []);
+		await bot.tick();
+		expect(store.item(message.message_id!)).toBeDefined();
+	});
+
+	it("doesn't count an old 🥷 on the post as an answer", async () => {
+		const { apron, store, bot } = await setup({ CONSENT: "on" });
+		const message = apron.post("bob", "general", { text: "Old ninja" });
+		apron.react("bob", message.message_id!, ["🥷"]);
+		await bot.tick();
+		apron.react("alice", message.message_id!, ["📣"]);
+		await bot.tick();
+		apron.react("bob", message.message_id!, ["🥷", "❤️"]);
+		await bot.tick();
+		expect(store.item(message.message_id!)).toBeUndefined();
 	});
 
 	it("ends a proposal with no answer after 7 days, with its question", async () => {

@@ -60,6 +60,8 @@ const SCHEMA = [
 		answer TEXT NOT NULL DEFAULT 'pending',
 		prompt_id TEXT,
 		prompt_tries INTEGER NOT NULL DEFAULT 0,
+		post_answer TEXT NOT NULL DEFAULT 'none',
+		post_anonymous INTEGER NOT NULL DEFAULT 0,
 		created_at INTEGER NOT NULL
 	)`,
 	`CREATE INDEX IF NOT EXISTS proposals_prompt ON proposals (prompt_id)`,
@@ -89,6 +91,9 @@ export interface Item {
 /** The author's answer to a proposal: none yet, yes, no, or yes without their name. */
 export type Answer = "pending" | "accepted" | "declined" | "anonymous";
 
+/** What the author's own reactions on their post say: DECLINE_EMOJI is no, a publish emoji yes, else nothing. */
+export type PostAnswer = "none" | "yes" | "declined";
+
 /**
  * Someone else's message that people reacted to publish (CONSENT): the bot
  * asked its author in a reply (`prompt_id`), and publishes it only while
@@ -103,7 +108,12 @@ export interface Proposal {
 	proposer_id: string;
 	publishers: string[];
 	full_publishers: string[];
+	/** The author's answer on the question, from their current reactions there. */
 	answer: Answer;
+	/** The author's answer on the post itself, from their current reactions there. */
+	post_answer: PostAnswer;
+	/** Whether the author's current reactions on the post hold ANONYMOUS_EMOJI. */
+	post_anonymous: boolean;
 	/** The bot's reply that asks the author; null until it is posted. */
 	prompt_id: string | null;
 	created_at: number;
@@ -145,6 +155,8 @@ function proposalFrom(row: Record<string, unknown>): Proposal {
 		publishers: JSON.parse(String(row.publishers)) as string[],
 		full_publishers: JSON.parse(String(row.full_publishers ?? "[]")) as string[],
 		answer: String(row.answer) as Answer,
+		post_answer: String(row.post_answer ?? "none") as PostAnswer,
+		post_anonymous: Boolean(row.post_anonymous),
 		prompt_id: row.prompt_id === null || row.prompt_id === undefined ? null : String(row.prompt_id),
 		created_at: Number(row.created_at),
 	};
@@ -405,21 +417,21 @@ export class Store {
 	/** Proposals whose prompt is not posted yet, as when posting it failed. */
 	unprompted(limit: number): Proposal[] {
 		// Fewest tries first, so a few that always fail don't hold up the rest; after 5, it's given up.
-		return this.sql.exec(`SELECT * FROM proposals WHERE prompt_id IS NULL AND answer = 'pending' AND prompt_tries < 5 ORDER BY prompt_tries, created_at LIMIT ?`, limit).toArray().map(proposalFrom);
+		return this.sql.exec(`SELECT * FROM proposals WHERE prompt_id IS NULL AND answer = 'pending' AND post_answer = 'none' AND prompt_tries < 5 ORDER BY prompt_tries, created_at LIMIT ?`, limit).toArray().map(proposalFrom);
 	}
 
-	/** Proposals still waiting for an answer since before `before`, a few at a time. */
+	/** Proposals with no answer from their author, on the question or the post, since before `before`, a few at a time. */
 	expiredProposals(before: number, limit = 20): Proposal[] {
-		return this.sql.exec(`SELECT * FROM proposals WHERE answer = 'pending' AND created_at < ? ORDER BY created_at LIMIT ?`, before, limit).toArray().map(proposalFrom);
+		return this.sql.exec(`SELECT * FROM proposals WHERE answer = 'pending' AND post_answer = 'none' AND created_at < ? ORDER BY created_at LIMIT ?`, before, limit).toArray().map(proposalFrom);
 	}
 
 	saveProposal(proposal: Proposal): void {
 		this.sql.exec(
-			`INSERT INTO proposals (message_id, room_id, author_id, proposer_id, publishers, full_publishers, answer, prompt_id, created_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+			`INSERT INTO proposals (message_id, room_id, author_id, proposer_id, publishers, full_publishers, answer, post_answer, post_anonymous, prompt_id, created_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			 ON CONFLICT (message_id) DO UPDATE SET room_id = excluded.room_id, publishers = excluded.publishers, full_publishers = excluded.full_publishers,
-			   answer = excluded.answer, prompt_id = excluded.prompt_id`,
-			proposal.message_id, proposal.room_id, proposal.author_id, proposal.proposer_id, JSON.stringify(proposal.publishers), JSON.stringify(proposal.full_publishers), proposal.answer, proposal.prompt_id, proposal.created_at,
+			   answer = excluded.answer, post_answer = excluded.post_answer, post_anonymous = excluded.post_anonymous, prompt_id = excluded.prompt_id`,
+			proposal.message_id, proposal.room_id, proposal.author_id, proposal.proposer_id, JSON.stringify(proposal.publishers), JSON.stringify(proposal.full_publishers), proposal.answer, proposal.post_answer, proposal.post_anonymous ? 1 : 0, proposal.prompt_id, proposal.created_at,
 		);
 	}
 

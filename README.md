@@ -72,14 +72,16 @@ The feed's title, description, and image come from the server (its `title`, `des
   Only the author's reactions to that reply count. 👍 publishes it, 🥷 publishes it anonymously,
   and 👎 or no answer
   keeps it out. The author can change their answer at any time, and the feed follows. With
-  several, 👎 wins over 🥷, and 🥷 over 👍. The author's own publish reaction counts as yes, and
-  with 🥷 among their reactions too, as yes without their name.
+  several, 👎 wins over 🥷, and 🥷 over 👍. The author's reactions on the post itself answer
+  too, kept apart from those on the question: their own 📣/🔗 is yes, 👎 is no, and 🥷 hides
+  their name. A no on either wins; else a yes on either publishes, without their name where
+  either holds 🥷.
   The reply names `ANNOUNCE_ROOM` where it is set, else the feed's title. A message of a bot,
   which cannot answer, and a message that its author reacted to themselves are published at
   once. When nobody wants the message published any more, or it is deleted, the bot deletes
   its question, but it keeps a 👎: asking again doesn't ask the author again. A question left
-  unanswered for 7 days ends, and goes. A question someone deletes ends its proposal: what is
-  published stays, and a new publish reaction asks again.
+  unanswered for 7 days ends, and goes. A question someone deletes ends a proposal still
+  waiting, and a new publish reaction asks again; an answer already given stays.
 - Reacting 🥷 and then 📣 or 🔗 to your own message publishes it without your name. React 🥷
   first: feed readers may fetch the named version in between, and keep it. Adding or removing
   🥷 on your published post later hides or shows your name again; the announcement is posted
