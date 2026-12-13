@@ -640,12 +640,12 @@ describe("landing page", () => {
 		expect(await bot.serveIndex(new Request("https://pub.example/?key=abcdefghijklmnop1234")).text()).toContain("Secret post");
 	});
 
-	it("carries the server's icon, a canonical URL and link-preview tags, and links each post to its own page", async () => {
+	it("carries the server's icon, a canonical URL and link-preview tags", async () => {
 		const { bot, store } = await setup({ FEED_MAX_ITEMS: "2" });
 		store.set("server_avatar", "https://chat.test/icon.png");
-		save(store, 1, "Oldest **post**");
-		save(store, 2, "Look https://site.test/a", JSON.stringify([{ url: "https://site.test/a", og: { title: "Site A", description: "About A", image: { url: "https://site.test/a.png", alt: "A's picture" } } }]), false);
-		save(store, 3, "# Big news\nThe **whole** story, with \"quotes\".");
+		save(store, 1, "Oldest");
+		save(store, 2, "Middle");
+		save(store, 3, "Newest");
 		const page = await bot.serveIndex(new Request("https://pub.example/")).text();
 		expect(page).toContain('<link rel="icon" href="https://chat.test/icon.png">');
 		expect(page).toContain('<link rel="canonical" href="https://bot.test/">');
@@ -654,34 +654,12 @@ describe("landing page", () => {
 		expect(page).toContain('<meta property="og:url" content="https://bot.test/">');
 		expect(page).toContain('<meta property="og:image" content="https://chat.test/icon.png">');
 		expect(page).toContain('<meta name="twitter:card" content="summary">');
-		// Each card's time links to its post's page.
+		// Each card can be linked to on the page, as its guid says, and says when it was posted.
 		expect(page).toContain('<article class="card" id="1700000000003">');
-		expect(page).toContain('<a href="https://bot.test/posts/1700000000003" title="Link to this post"><time datetime="2023-11-14T22:13:20.003Z">');
-		// An older page is its own canonical URL.
+		expect(page).toContain('<time datetime="2023-11-14T22:13:20.003Z">');
+		// An older page is its own canonical URL, without the key.
 		const older = await bot.serveIndex(new Request("https://pub.example/?before=2000-1700000000002")).text();
 		expect(older).toContain('<link rel="canonical" href="https://bot.test/?before=2000-1700000000002">');
-
-		// A post's page: that post alone, previewed as itself.
-		const post = bot.servePost(new Request("https://pub.example/posts/1700000000003"), "1700000000003");
-		expect(post.status).toBe(200);
-		const postPage = await post.text();
-		expect(postPage).toContain("<title>Big news · Test Chat</title>");
-		expect(postPage).toContain('<meta property="og:type" content="article">');
-		expect(postPage).toContain('<meta property="og:title" content="Big news">');
-		expect(postPage).toContain('<meta property="og:description" content="The whole story, with &quot;quotes&quot;.">');
-		expect(postPage).toContain('<link rel="canonical" href="https://bot.test/posts/1700000000003">');
-		expect(postPage).toContain('<meta property="og:image" content="https://chat.test/icon.png">');
-		expect(postPage).toContain('href="https://bot.test/">← All posts');
-		expect(postPage).not.toContain("Site A");
-		// A shared link previews as the link, with its image large.
-		const shared = await bot.servePost(new Request("https://pub.example/posts/1700000000002"), "1700000000002").text();
-		expect(shared).toContain('<meta property="og:title" content="Site A">');
-		expect(shared).toContain('<meta property="og:description" content="About A">');
-		expect(shared).toContain('<meta property="og:image" content="https://site.test/a.png">');
-		expect(shared).toContain('<meta property="og:image:alt" content="A&#39;s picture">'.replace("&#39;", "'"));
-		expect(shared).toContain('<meta name="twitter:card" content="summary_large_image">');
-		expect(shared).not.toContain("Look https://site.test/a");
-		expect(bot.servePost(new Request("https://pub.example/posts/1"), "1").status).toBe(404);
 
 		// The icon for readers that ask for /favicon.ico.
 		const icon = bot.serveFavicon();
@@ -689,21 +667,9 @@ describe("landing page", () => {
 		expect(icon.headers.get("location")).toBe("https://chat.test/icon.png");
 		store.set("server_avatar", undefined);
 		expect(bot.serveFavicon().status).toBe(404);
-		expect(await bot.serveIndex(new Request("https://pub.example/")).text()).not.toContain('rel="icon"');
-	});
-
-	it("shows a private feed's post only with a key, which its links keep", async () => {
-		const { bot, store } = await setup({ FEED_ACCESS: "private", FEED_KEYS: "ada=abcdefghijklmnop1234" });
-		save(store, 1, "Secret post");
-		expect(bot.servePost(new Request("https://pub.example/posts/1700000000001"), "1700000000001").status).toBe(404);
-		const page = await bot.serveIndex(new Request("https://pub.example/?key=abcdefghijklmnop1234")).text();
-		expect(page).toContain('href="https://bot.test/posts/1700000000001?key=abcdefghijklmnop1234"');
-		const post = bot.servePost(new Request("https://pub.example/posts/1700000000001?key=abcdefghijklmnop1234"), "1700000000001");
-		expect(post.headers.get("x-robots-tag")).toContain("noindex");
-		const postPage = await post.text();
-		expect(postPage).toContain("Secret post");
-		expect(postPage).toContain('href="https://bot.test/?key=abcdefghijklmnop1234">← All posts');
-		expect(postPage).toContain('<link rel="canonical" href="https://bot.test/posts/1700000000001">');
+		const plain = await bot.serveIndex(new Request("https://pub.example/")).text();
+		expect(plain).not.toContain('rel="icon"');
+		expect(plain).not.toContain("og:image");
 	});
 
 	it("turns a wss server address into its web address", () => {
