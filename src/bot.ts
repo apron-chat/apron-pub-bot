@@ -1183,7 +1183,6 @@ export class PublicistBot {
 			return target.toString();
 		};
 		const last = items.at(-1);
-		const roles = this.config.publishRoles;
 		const html = renderPage({
 			meta,
 			items,
@@ -1191,9 +1190,6 @@ export class PublicistBot {
 			serverTitle: this.store.get("server_title"),
 			serverWebUrl: webUrl(this.config.server),
 			botName: this.store.getJson<User>("you")?.name || this.config.botName || DEFAULT_BOT_NAME,
-			publishEmoji: this.config.publishEmoji,
-			linkEmoji: this.config.linkEmoji,
-			publishers: roles.length ? `People with the role ${roles.length === 1 ? roles[0] : `${roles.slice(0, -1).join(", ")} or ${roles[roles.length - 1]}`}` : "People there",
 			feedUrl: isPublic ? `${base}/feed.xml` : undefined,
 			olderUrl: page.length > size && last ? pageUrl(`${last.published_at}-${last.message_id}`) : undefined,
 			newestUrl: cursor ? pageUrl() : undefined,

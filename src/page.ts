@@ -17,10 +17,6 @@ export interface PageOptions {
 	/** Where people open the chat server in a browser. */
 	serverWebUrl?: string;
 	botName: string;
-	publishEmoji: string;
-	linkEmoji?: string;
-	/** "people with the role `admin` or `mod`", as plain text: "admins and mods". */
-	publishers: string;
 	/** The feed's URL to subscribe to; absent for a private feed. */
 	feedUrl?: string;
 	/** The next page of older items, where there is one. */
@@ -39,8 +35,7 @@ header{display:flex;gap:1rem;align-items:center;margin-bottom:1rem}
 header img{width:56px;height:56px;border-radius:12px;object-fit:cover;flex:none}
 h1{font-size:1.6rem;line-height:1.2;margin:0}
 header p{margin:.2rem 0 0;color:var(--muted)}
-.intro{border:1px solid var(--line);border-radius:12px;padding:.9rem 1.1rem;margin:0 0 2rem;background:var(--card)}
-.intro p{margin:.4rem 0}
+.subscribe{margin:0 0 2rem}
 .subscribe code{word-break:break-all}
 article{border-top:1px solid var(--line);padding:1.4rem 0}
 article h2{font-size:1.15rem;line-height:1.3;margin:0 0 .5rem}
@@ -65,9 +60,6 @@ export function renderPage(options: PageOptions): string {
 	const host = options.serverWebUrl ? new URL(options.serverWebUrl).host : undefined;
 	const server = host ?? options.serverTitle ?? meta.title;
 	const serverLink = options.serverWebUrl ? `<a href="${escapeHtml(options.serverWebUrl)}">${escapeHtml(server)}</a>` : escapeHtml(server);
-	const reactions = options.linkEmoji
-		? `reacting with ${escapeHtml(options.publishEmoji)} to share a whole post, or with ${escapeHtml(options.linkEmoji)} to share only the link in it`
-		: `reacting with ${escapeHtml(options.publishEmoji)}`;
 	const articles = options.items.map((item) => {
 		const view = itemView(meta, item, options.rooms(item.room_id));
 		// A full post's title is its first line, which its body shows anyway.
@@ -84,11 +76,8 @@ export function renderPage(options: PageOptions): string {
 ${options.feedUrl ? `<link rel="alternate" type="application/rss+xml" title="${title}" href="${escapeHtml(options.feedUrl)}">` : `<meta name="robots" content="noindex">`}
 <style>${STYLE}</style>
 </head><body>
-<header>${meta.image ? `<img src="${escapeHtml(meta.image)}" alt="">` : ""}<div><h1>${title}</h1><p>${escapeHtml(meta.description)}</p></div></header>
-<section class="intro">
-<p>This is a feed of posts from ${serverLink}, an <a href="https://apron.chat">Apron</a> chat server. ${escapeHtml(options.publishers)} pick posts for it by ${reactions}.</p>
-${options.feedUrl ? `<p class="subscribe">Follow it in any feed reader: <a href="${escapeHtml(options.feedUrl)}"><code>${escapeHtml(options.feedUrl)}</code></a></p>` : `<p>This feed is private. Its owner gives each reader a key.</p>`}
-</section>
+<header>${meta.image ? `<img src="${escapeHtml(meta.image)}" alt="">` : ""}<div><h1>${title}</h1><p>Feed of selectively published posts and links from ${serverLink}</p></div></header>
+${options.feedUrl ? `<p class="subscribe">Subscribe on your server or feed reader: <a href="${escapeHtml(options.feedUrl)}"><code>${escapeHtml(options.feedUrl)}</code></a></p>` : `<p class="subscribe">This feed is private. Its owner gives each reader a key.</p>`}
 <main>
 ${articles.length ? articles.join("\n") : `<p class="empty">Nothing has been published yet.</p>`}
 ${nav}

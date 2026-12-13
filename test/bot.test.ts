@@ -570,7 +570,7 @@ describe("landing page", () => {
 		expect(response.headers.get("content-security-policy")).toContain("default-src 'none'");
 		const page = await response.text();
 		expect(page).toContain(`href="${webUrl(testConfig().server)}"`);
-		expect(page).toContain('href="https://apron.chat"');
+		expect(page).toContain("Feed of selectively published posts and links from <a href=\"https://chat.test/\">chat.test</a>");
 		expect(page).toContain('<link rel="alternate" type="application/rss+xml" title="Test Chat" href="https://bot.test/feed.xml">');
 		expect(page).toContain(">Site A</a></h2>");
 		expect(page).toContain("About A");
