@@ -69,6 +69,11 @@ server (its `title`, `description`, and `avatar`), unless `FEED_TITLE` or `FEED_
   > @foo Your post was proposed for publishing via #news by @bar. React with 👍 to accept, 👎
   > to decline, 🥷 to post the content anonymously.
 
+  Where the server keeps `ext`, the reply also suggests the three answers as reactions
+  ([`ext:suggest_reactions`](https://github.com/shazow/apron/blob/main/extensions/ext_suggest_reactions.md)),
+  so the author's client can offer them as faded reaction buttons to tap. Only the author is
+  offered them, with labels ("Publish", "Don't publish", "Publish without my name").
+
   Only the author's reactions to that reply count. 👍 publishes it, 🥷 publishes it anonymously,
   and 👎 or no answer
   keeps it out. The author can change their answer at any time, and the feed follows. With

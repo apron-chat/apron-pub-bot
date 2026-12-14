@@ -905,10 +905,14 @@ export class PublicistBot {
 	private async postPrompt(proposal: Proposal, session: Session): Promise<void> {
 		const where = this.config.announceRoom ? `via #${this.config.announceRoom}` : `to ${escapeMarkdown(this.feedTitle())}`;
 		const text = `@${proposal.author_id} Your post was proposed for publishing ${where} by @${proposal.proposer_id}. React with ${this.config.acceptEmoji} to accept, ${this.config.declineEmoji} to decline, ${this.config.anonymousEmoji} to post the content anonymously.`;
+		const server = await (await session.connection()).serverFrame();
 		const result = await session.request<{ message_id?: string }>("message", {
 			room_id: proposal.room_id,
 			reply_to: { message_id: proposal.message_id },
 			body: { text, format: "markdown", mentions: [proposal.author_id] },
+			// The answers as reactions to tap, offered to the author only (ext:suggest_reactions). The text lists them too, for clients without it.
+			// They stay after an answer, as the author can change it until the question is deleted.
+			...(server.capabilities?.includes("ext") ? { ext: { suggest_reactions: this.answerSuggestions() } } : {}),
 		});
 		if (!result.message_id) throw new Error("the server gave the question no message_id");
 		if (!this.store.proposal(proposal.message_id)) {
@@ -916,6 +920,16 @@ export class PublicistBot {
 			return;
 		}
 		this.store.saveProposal({ ...this.store.proposal(proposal.message_id)!, prompt_id: result.message_id });
+	}
+
+	/** The consent question's answers, for ext:suggest_reactions: shown only to the users it mentions (the author), each with what it does. */
+	private answerSuggestions(): { emojis: string[]; scope: "mentioned"; labels: Record<string, string> } {
+		const { acceptEmoji, declineEmoji, anonymousEmoji } = this.config;
+		return {
+			emojis: [acceptEmoji, declineEmoji, anonymousEmoji],
+			scope: "mentioned",
+			labels: { [acceptEmoji]: "Publish", [declineEmoji]: "Don't publish", [anonymousEmoji]: "Publish without my name" },
+		};
 	}
 
 	/** Posts the questions that failed to post before, a few a run. */

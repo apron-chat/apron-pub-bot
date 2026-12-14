@@ -3,6 +3,8 @@
  * read once for each request. README.md lists every setting.
  */
 
+import { sameEmoji } from "./apron.ts";
+
 export interface Env {
 	BOT: DurableObjectNamespace;
 
@@ -200,11 +202,11 @@ export function loadConfig(env: Env): Config {
 	const publishEmoji = env.PUBLISH_EMOJI?.trim() || "📣";
 	const linkSetting = env.LINK_EMOJI?.trim() || "🔗";
 	const linkEmoji = linkSetting.toLowerCase() === "none" ? undefined : linkSetting;
-	if (linkEmoji === publishEmoji) throw new Error("LINK_EMOJI must differ from PUBLISH_EMOJI");
+	if (linkEmoji !== undefined && sameEmoji(linkEmoji, publishEmoji)) throw new Error("LINK_EMOJI must differ from PUBLISH_EMOJI");
 	if (access === "private" && !feedKeys.length) throw new Error("FEED_ACCESS is private, but FEED_KEYS lists no key");
 	const answers = [env.ACCEPT_EMOJI?.trim() || "👍", env.DECLINE_EMOJI?.trim() || "👎", env.ANONYMOUS_EMOJI?.trim() || "🥷"] as const;
-	if (new Set(answers).size !== answers.length) throw new Error("ACCEPT_EMOJI, DECLINE_EMOJI and ANONYMOUS_EMOJI must differ");
-	if (answers.some((emoji) => emoji === publishEmoji || emoji === linkEmoji)) throw new Error("ACCEPT_EMOJI, DECLINE_EMOJI and ANONYMOUS_EMOJI must differ from PUBLISH_EMOJI and LINK_EMOJI");
+	if (answers.some((emoji, i) => answers.slice(0, i).some((other) => sameEmoji(other, emoji)))) throw new Error("ACCEPT_EMOJI, DECLINE_EMOJI and ANONYMOUS_EMOJI must differ");
+	if (answers.some((emoji) => sameEmoji(emoji, publishEmoji) || (linkEmoji !== undefined && sameEmoji(emoji, linkEmoji)))) throw new Error("ACCEPT_EMOJI, DECLINE_EMOJI and ANONYMOUS_EMOJI must differ from PUBLISH_EMOJI and LINK_EMOJI");
 	return {
 		server,
 		token: env.BOT_TOKEN.trim(),
