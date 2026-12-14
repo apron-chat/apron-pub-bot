@@ -163,6 +163,9 @@ describe("config", () => {
 		expect(loadConfig(env)).toMatchObject({ consent: true, acceptEmoji: "👍", declineEmoji: "👎", anonymousEmoji: "🥷" });
 		expect(loadConfig({ ...env, CONSENT: "false" }).consent).toBe(false);
 		expect(() => loadConfig({ ...env, DECLINE_EMOJI: "👍" })).toThrow("must differ");
+		// Entries that differ only in U+FE0F are the same reaction (§4.7).
+		expect(() => loadConfig({ ...env, ACCEPT_EMOJI: "❤", ANONYMOUS_EMOJI: "❤\ufe0f" })).toThrow("must differ");
+		expect(() => loadConfig({ ...env, LINK_EMOJI: "✔", PUBLISH_EMOJI: "✔\ufe0f" })).toThrow("must differ");
 	});
 
 	it("takes APRON_SERVER as a host or an https address", () => {

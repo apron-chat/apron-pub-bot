@@ -923,6 +923,19 @@ describe("consent", () => {
 		});
 	});
 
+	it("offers the configured answers, and the author's tap on one settles the proposal", async () => {
+		const { apron, store, bot } = await setup({ ...consent, ACCEPT_EMOJI: "✔️", DECLINE_EMOJI: "✖️", ANONYMOUS_EMOJI: "🎭" }, { before: (apron) => apron.capabilities.push("ext") });
+		const message = apron.post("bob", "general", { text: "My secret plan" });
+		apron.react("alice", message.message_id!, ["📣"]);
+		await bot.tick();
+		const question = apron.sentBy("message").find((frame) => frame.params.reply_to?.message_id === message.message_id)!;
+		expect(question.params.ext.suggest_reactions.emojis).toEqual(["✔️", "✖️", "🎭"]);
+		expect(question.params.ext.suggest_reactions.labels["🎭"]).toBe("Publish without my name");
+		apron.react("bob", promptOf(apron, message.message_id!)!.message_id!, ["✔️"]);
+		await bot.tick();
+		expect(store.item(message.message_id!)).toBeDefined();
+	});
+
 	it("publishes the author's own message at once, and counts the author's own reaction as their yes", async () => {
 		const { apron, store, bot } = await setup(consent);
 		const own = apron.post("alice", "general", { text: "Mine to share" });

@@ -911,6 +911,7 @@ export class PublicistBot {
 			reply_to: { message_id: proposal.message_id },
 			body: { text, format: "markdown", mentions: [proposal.author_id] },
 			// The answers as reactions to tap, offered to the author only (ext:suggest_reactions). The text lists them too, for clients without it.
+			// They stay after an answer, as the author can change it until the question is deleted.
 			...(server.capabilities?.includes("ext") ? { ext: { suggest_reactions: this.answerSuggestions() } } : {}),
 		});
 		if (!result.message_id) throw new Error("the server gave the question no message_id");
