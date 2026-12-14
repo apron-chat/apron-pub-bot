@@ -838,6 +838,8 @@ describe("consent", () => {
 			format: "markdown",
 			mentions: ["bob"],
 		});
+		// A server without capability `ext` isn't sent any (§4.13).
+		expect(apron.sentBy("message").find((frame) => frame.params.reply_to?.message_id === message.message_id)?.params.ext).toBeUndefined();
 		expect(apron.sentBy("reactions")).toEqual([]);
 
 		// Someone else's answer is not the author's.
@@ -907,6 +909,18 @@ describe("consent", () => {
 		expect(store.item(message.message_id!)).toBeUndefined();
 		expect(store.proposal(message.message_id!)).toBeUndefined();
 		expect(apron.messages.get(prompt.message_id!)?.deleted).toBe(true);
+	});
+
+	it("offers the author the answers as reactions to tap, where the server keeps ext (ext:suggest_reactions)", async () => {
+		const { apron, bot } = await setup(consent, { before: (apron) => apron.capabilities.push("ext") });
+		const message = apron.post("bob", "general", { text: "My secret plan" });
+		apron.react("alice", message.message_id!, ["📣"]);
+		await bot.tick();
+		const question = apron.sentBy("message").find((frame) => frame.params.reply_to?.message_id === message.message_id)!;
+		expect(question.params.body.mentions).toEqual(["bob"]);
+		expect(question.params.ext).toEqual({
+			suggest_reactions: { emojis: ["👍", "👎", "🥷"], scope: "mentioned", labels: { "👍": "Publish", "👎": "Don't publish", "🥷": "Publish without my name" } },
+		});
 	});
 
 	it("publishes the author's own message at once, and counts the author's own reaction as their yes", async () => {
