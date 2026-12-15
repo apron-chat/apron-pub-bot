@@ -228,8 +228,8 @@ export class PublicistBot {
 
 	/** The emojis whose changes call the webhook, where the server offers ext:push_filters. */
 	private filterEmojis(): string[] {
-		const { publishEmoji, linkEmoji, anonymousEmoji, declineEmoji } = this.config;
-		return [...new Set([publishEmoji, ...(linkEmoji ? [linkEmoji] : []), anonymousEmoji, declineEmoji])];
+		const { publishEmoji, linkEmoji, anonymousEmoji, removeEmoji } = this.config;
+		return [publishEmoji, ...(linkEmoji ? [linkEmoji] : []), anonymousEmoji, removeEmoji];
 	}
 
 	/** Whether a run has something to do on the chat server, other than reading history. */
@@ -342,7 +342,7 @@ export class PublicistBot {
 		const webhookUrl = `${publicUrl}/apron`;
 		const triggers = wantedTriggers(offered.triggers);
 		// With ext:push_filters, only changes to the publish emoji, ANONYMOUS_EMOJI (an author's own
-		// toggle) and DECLINE_EMOJI (an author's no on their own post), in every public room too, and to the answers on the bot's own messages (its consent prompts). The server may refuse emojis_on_mine or
+		// toggle) and REMOVE_EMOJI (an author's no on their own post), in every public room too, and to the answers on the bot's own messages (its consent prompts). The server may refuse emojis_on_mine or
 		// all_public_rooms, and then each next choice is tried, down to no filter: without emojis_on_mine,
 		// answers come with the next run's history instead.
 		const filters: (Record<string, unknown> | undefined)[] = [undefined];
@@ -796,9 +796,9 @@ export class PublicistBot {
 		}
 		const listed = item.publishers.includes(from.user_id);
 		if (from.user_id === item.author_id) {
-			// The author's DECLINE_EMOJI on their own post takes it out, whoever wants it. It's kept as their no, in a
+			// The author's REMOVE_EMOJI on their own post takes it out, whoever wants it. It's kept as their no, in a
 			// proposal without a question, which their own publish reaction (without the no) takes back.
-			if (hasEmoji(emojis, this.config.declineEmoji)) {
+			if (hasEmoji(emojis, this.config.removeEmoji)) {
 				this.log(`${from.user_id} declined their own ${set.message_id}`);
 				const others = item.publishers.filter((id) => id !== from.user_id);
 				this.store.saveProposal({ message_id: item.message_id, room_id: item.room_id, author_id: item.author_id, proposer_id: others[0] ?? from.user_id, publishers: others, full_publishers: item.full_publishers.filter((id) => id !== from.user_id), answer: "pending", post_answer: "declined", post_anonymous: this.wantsAnonymous(emojis), prompt_id: null, created_at: this.now() });
@@ -849,7 +849,7 @@ export class PublicistBot {
 		const others = proposal.full_publishers.filter((id) => id !== from.user_id);
 		if (from.user_id === proposal.author_id) {
 			// The author's reactions on their own post are an answer too, kept apart from the one on the question.
-			const declined = hasEmoji(emojis, this.config.declineEmoji);
+			const declined = hasEmoji(emojis, this.config.removeEmoji);
 			const publishes = wants && !declined;
 			const may = publishes && (listed || (await this.hasRole(this.config.publishRoles, from, set.room_id, context)));
 			await this.settle({
@@ -1314,6 +1314,7 @@ export class PublicistBot {
 				linkEmoji: this.config.linkEmoji,
 				confirmEmoji: this.config.confirmEmoji,
 				consent: this.config.consent ? { accept: this.config.acceptEmoji, decline: this.config.declineEmoji, anonymous: this.config.anonymousEmoji } : undefined,
+				removeEmoji: this.config.removeEmoji,
 				publishRoles: this.config.publishRoles,
 				commandRoles: this.config.commandRoles,
 				feedUrl: this.config.feedAccess === "public" && publicUrl ? `${publicUrl}/feed.xml` : undefined,

@@ -24,7 +24,7 @@ The bot is a webhook bot, as in Apron's [bot recipe](https://github.com/shazow/a
 - The server calls the webhook for mentions, and for reactions with the trigger `reactions`.
   Where the server offers [`ext:push_filters`](https://github.com/shazow/apron/blob/main/extensions/ext_push_filters.md),
   as apron-server-cloudflare and apron-server-go do, the bot asks only for changes to the
-  publish emoji, 🥷 and 👎, in every public room too (`all_public_rooms`), so publishing is immediate
+  publish emoji, 🥷 and 🚫, in every public room too (`all_public_rooms`), so publishing is immediate
   without joining rooms, and for the consent answers on its own messages only
   (`emojis_on_mine`). A server without `emojis_on_mine` gets the publish emoji alone, and the
   answers come with the next run's history. A server that refuses `all_public_rooms` gets the
@@ -83,13 +83,13 @@ server (its `title`, `description`, and `avatar`), unless `FEED_TITLE` or `FEED_
   and 👎 or no answer
   keeps it out. The author can change their answer at any time, and the feed follows. With
   several, 👎 wins over 🥷, and 🥷 over 👍. The author's reactions on the post itself answer
-  too, kept apart from those on the question: their own 📣/🔗 is yes, 👎 is no, and 🥷 hides
+  too, kept apart from those on the question: their own 📣/🔗 is yes, 🚫 is no, and 🥷 hides
   their name. A no on either wins; else a yes on either publishes, without their name where
   either holds 🥷.
   The reply names `ANNOUNCE_ROOM` where it is set, else the feed's title. A message of a bot,
   which cannot answer, and a message that its author reacted to themselves are published at
   once. When nobody wants the message published any more, or it is deleted, the bot deletes
-  its question, but it keeps a 👎: asking again doesn't ask the author again. A question left
+  its question, but it keeps a no: asking again doesn't ask the author again. A question left
   unanswered for 7 days ends, and goes. A question someone deletes (seen where the bot reads
   history) ends a proposal still waiting, and a new publish reaction asks again; an answer already given stays.
 - Reacting 🥷 and then 📣 or 🔗 to your own message publishes it without your name. React 🥷
@@ -97,8 +97,8 @@ server (its `title`, `description`, and `avatar`), unless `FEED_TITLE` or `FEED_
   🥷 on your published post later hides or shows your name again; the announcement is posted
   anew rather than edited.
 - Your own post is yours to take back, whoever else reacted: taking your 📣/🔗 off, or reacting
-  👎 to it, unpublishes it. A 👎 holds until your own 📣 or 🔗 (without 👎) asks for it again.
-  With `ext:push_filters`, the bot asks for 👎 in every public room for this.
+  🚫 to it, unpublishes it. A 🚫 holds until your own 📣 or 🔗 (without 🚫) asks for it again.
+  With `ext:push_filters`, the bot asks for 🚫 in every public room for this.
 - A message stays published while at least one person's reactions hold either emoji.
 - Edits to a published message update its feed item, and deleting the message removes it. The
   bot sees an edit or a delete when someone next changes a 📣 or 🔗 reaction on the message (the
@@ -267,6 +267,7 @@ For a custom emoji, add it to the server first (with `ext:emoji`, such as
 | `ACCEPT_EMOJI` | `👍` | The author's answer that publishes their message |
 | `DECLINE_EMOJI` | `👎` | The author's answer that keeps their message out |
 | `ANONYMOUS_EMOJI` | `🥷` | The author's answer that publishes their message without their name |
+| `REMOVE_EMOJI` | `🚫` | The author's reaction on their own post that takes it out of the feed and keeps it out, whoever else reacted |
 | `ANNOUNCE_ROOM` | | A `room_id` where the bot posts each message that it publishes, edits that post when the message is edited, and deletes it when the message is unpublished |
 | `PUBLISH_ROOMS` | any | Comma-separated `room_id`s to publish from and read (threads follow their room) |
 | `PUBLISH_PRIVATE` | `false` | Allow publishing from private rooms |

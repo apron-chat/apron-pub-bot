@@ -31,6 +31,8 @@ export interface Env {
 	ACCEPT_EMOJI?: string;
 	DECLINE_EMOJI?: string;
 	ANONYMOUS_EMOJI?: string;
+	/** The author's reaction on their own post that takes it out of the feed, whoever wants it. */
+	REMOVE_EMOJI?: string;
 
 	FEED_TITLE?: string;
 	FEED_DESCRIPTION?: string;
@@ -90,6 +92,8 @@ export interface Config {
 	acceptEmoji: string;
 	declineEmoji: string;
 	anonymousEmoji: string;
+	/** The author's reaction on their own post that unpublishes it and keeps it out. */
+	removeEmoji: string;
 	/** Absent: "<server title> - Published Feed" (bot.ts feedTitle). */
 	feedTitle?: string;
 	feedDescription?: string;
@@ -207,6 +211,8 @@ export function loadConfig(env: Env): Config {
 	const answers = [env.ACCEPT_EMOJI?.trim() || "👍", env.DECLINE_EMOJI?.trim() || "👎", env.ANONYMOUS_EMOJI?.trim() || "🥷"] as const;
 	if (answers.some((emoji, i) => answers.slice(0, i).some((other) => sameEmoji(other, emoji)))) throw new Error("ACCEPT_EMOJI, DECLINE_EMOJI and ANONYMOUS_EMOJI must differ");
 	if (answers.some((emoji) => sameEmoji(emoji, publishEmoji) || (linkEmoji !== undefined && sameEmoji(emoji, linkEmoji)))) throw new Error("ACCEPT_EMOJI, DECLINE_EMOJI and ANONYMOUS_EMOJI must differ from PUBLISH_EMOJI and LINK_EMOJI");
+	const removeEmoji = env.REMOVE_EMOJI?.trim() || "🚫";
+	if ([publishEmoji, linkEmoji, answers[2]].some((emoji) => emoji !== undefined && sameEmoji(emoji, removeEmoji))) throw new Error("REMOVE_EMOJI must differ from PUBLISH_EMOJI, LINK_EMOJI and ANONYMOUS_EMOJI");
 	return {
 		server,
 		token: env.BOT_TOKEN.trim(),
@@ -225,6 +231,7 @@ export function loadConfig(env: Env): Config {
 		acceptEmoji: answers[0],
 		declineEmoji: answers[1],
 		anonymousEmoji: answers[2],
+		removeEmoji,
 		feedTitle: env.FEED_TITLE?.trim() || undefined,
 		feedDescription: env.FEED_DESCRIPTION?.trim() || undefined,
 		feedMaxItems: integer(env.FEED_MAX_ITEMS, 50, 1, 500),

@@ -44,6 +44,8 @@ CONSENT = "true"
 ACCEPT_EMOJI = "👍"
 DECLINE_EMOJI = "👎"
 ANONYMOUS_EMOJI = "🥷"
+# The author's reaction on their own post that takes it out of the feed, whoever else reacted.
+REMOVE_EMOJI = "🚫"
 # Comma-separated room_ids to publish from; empty: any public room, and private rooms the bot is in.
 PUBLISH_ROOMS = ""
 PUBLISH_PRIVATE = "false"

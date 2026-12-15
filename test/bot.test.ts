@@ -204,10 +204,10 @@ describe("the trigger reactions", () => {
 	it("is registered with a filter for the publish emoji in every public room, and without it where refused", async () => {
 		const { apron } = await setup({ PUBLISH_EMOJI: ":publish:" }, { ...offered, before: (apron) => apron.capabilities.push("ext:push_filters") });
 		expect(apron.pushRegistrations).toEqual([
-			{ kind: "webhook", url: "https://bot.test/apron", triggers: ["mentions", "reactions"], mode: "full", ext: { push_filters: { reactions: { emojis: [":publish:", "🔗", "🥷", "👎"], all_public_rooms: true } } } },
+			{ kind: "webhook", url: "https://bot.test/apron", triggers: ["mentions", "reactions"], mode: "full", ext: { push_filters: { reactions: { emojis: [":publish:", "🔗", "🥷", "🚫"], all_public_rooms: true } } } },
 		]);
 		const { apron: strict, logs } = await setup({}, { ...offered, before: (apron) => (apron.capabilities.push("ext:push_filters"), (apron.denyAllPublicRooms = true)) });
-		expect(strict.pushRegistrations.map((params) => params.ext)).toEqual([{ push_filters: { reactions: { emojis: ["📣", "🔗", "🥷", "👎"] } } }]);
+		expect(strict.pushRegistrations.map((params) => params.ext)).toEqual([{ push_filters: { reactions: { emojis: ["📣", "🔗", "🥷", "🚫"] } } }]);
 		expect(logs.join("\n")).toContain("all_public_rooms is not allowed");
 		const { apron: plain } = await setup({}, offered);
 		expect(plain.pushRegistrations.map((params) => [params.triggers, params.ext])).toEqual([[["mentions", "reactions"], undefined]]);
@@ -1096,12 +1096,12 @@ describe("consent", () => {
 	it("is registered for the answers on its own messages, and without that filter where the server lacks it", async () => {
 		const offered = { triggers: ["mentions", "replies", "private", "joined", "records", "reactions"] };
 		const { apron } = await setup(consent, { ...offered, before: (apron) => apron.capabilities.push("ext:push_filters") });
-		expect(apron.pushRegistrations.map((params) => params.ext)).toEqual([{ push_filters: { reactions: { emojis: ["📣", "🔗", "🥷", "👎"], emojis_on_mine: ["👍", "👎", "🥷"], all_public_rooms: true } } }]);
+		expect(apron.pushRegistrations.map((params) => params.ext)).toEqual([{ push_filters: { reactions: { emojis: ["📣", "🔗", "🥷", "🚫"], emojis_on_mine: ["👍", "👎", "🥷"], all_public_rooms: true } } }]);
 		const { apron: older, logs } = await setup(consent, { ...offered, before: (apron) => (apron.capabilities.push("ext:push_filters"), (apron.denyEmojisOnMine = true)) });
-		expect(older.pushRegistrations.map((params) => params.ext)).toEqual([{ push_filters: { reactions: { emojis: ["📣", "🔗", "🥷", "👎"], all_public_rooms: true } } }]);
+		expect(older.pushRegistrations.map((params) => params.ext)).toEqual([{ push_filters: { reactions: { emojis: ["📣", "🔗", "🥷", "🚫"], all_public_rooms: true } } }]);
 		expect(logs.join("\n")).toContain("emojis_on_mine is not a filter");
 		const { apron: off } = await setup({}, { ...offered, before: (apron) => apron.capabilities.push("ext:push_filters") });
-		expect(off.pushRegistrations.map((params) => params.ext)).toEqual([{ push_filters: { reactions: { emojis: ["📣", "🔗", "🥷", "👎"], all_public_rooms: true } } }]);
+		expect(off.pushRegistrations.map((params) => params.ext)).toEqual([{ push_filters: { reactions: { emojis: ["📣", "🔗", "🥷", "🚫"], all_public_rooms: true } } }]);
 	});
 
 	it("posts a question again on the next run when posting it failed", async () => {
@@ -1251,7 +1251,7 @@ describe("the author's say over their post (D3, D4, D5, D6)", () => {
 		expect(store.item(message.message_id!)?.anonymous).toBe(false);
 	});
 
-	it("unpublishes the author's post when they take their 📣 off or react 👎, whoever else reacted", async () => {
+	it("unpublishes the author's post when they take their 📣 off or react 🚫, whoever else reacted", async () => {
 		const { apron, store, bot } = await setup({ CONSENT: "on" });
 		const message = apron.post("alice", "general", { text: "Mine to take back" });
 		apron.react("alice", message.message_id!, ["📣"]);
@@ -1274,7 +1274,7 @@ describe("the author's say over their post (D3, D4, D5, D6)", () => {
 		apron.edit(promptOf(apron, other.message_id!)!.message_id!, { deleted: true, body: undefined });
 		await bot.tick();
 		expect(store.proposal(other.message_id!)).toMatchObject({ answer: "accepted", prompt_id: null });
-		apron.react("bob", other.message_id!, ["👎"]);
+		apron.react("bob", other.message_id!, ["🚫"]);
 		await bot.tick();
 		expect(store.item(other.message_id!)).toBeUndefined();
 		// The no holds: Alice's reaction again doesn't publish it, or ask Bob again.
@@ -1284,10 +1284,23 @@ describe("the author's say over their post (D3, D4, D5, D6)", () => {
 		await bot.tick();
 		expect(store.item(other.message_id!)).toBeUndefined();
 		expect([...apron.messages.values()].filter((post) => post.from.user_id === "pub" && !post.deleted && (post.reply_to as { message_id: string } | undefined)?.message_id === other.message_id)).toEqual([]);
-		// Bob's own 📣 without the 👎 takes it back.
+		// Bob's own 📣 without the 🚫 takes it back.
 		apron.react("bob", other.message_id!, ["📣"]);
 		await bot.tick();
 		expect(store.item(other.message_id!)).toBeDefined();
+	});
+
+	it("takes the author's 🚫 on their own post as the no, not 👎", async () => {
+		const { apron, store, bot } = await setup();
+		const message = apron.post("bob", "general", { text: "Thumbs" });
+		apron.react("alice", message.message_id!, ["📣"]);
+		await bot.tick();
+		apron.react("bob", message.message_id!, ["👎"]);
+		await bot.tick();
+		expect(store.item(message.message_id!)).toBeDefined();
+		apron.react("bob", message.message_id!, ["🚫"]);
+		await bot.tick();
+		expect(store.item(message.message_id!)).toBeUndefined();
 	});
 
 	it("keeps the author's answers on the question and on the post apart: a no on either wins, 🥷 on either hides the name", async () => {
@@ -1306,8 +1319,8 @@ describe("the author's say over their post (D3, D4, D5, D6)", () => {
 		apron.react("bob", message.message_id!, []);
 		await bot.tick();
 		expect(store.item(message.message_id!)?.anonymous).toBe(false);
-		// 👎 on the post wins over 👍 on the question, and another reaction on the question doesn't undo it.
-		apron.react("bob", message.message_id!, ["👎"]);
+		// 🚫 on the post wins over 👍 on the question, and another reaction on the question doesn't undo it.
+		apron.react("bob", message.message_id!, ["🚫"]);
 		await bot.tick();
 		expect(store.item(message.message_id!)).toBeUndefined();
 		apron.react("bob", prompt.message_id!, ["👍", "❤️"]);

@@ -91,7 +91,7 @@ export interface Item {
 /** The author's answer to a proposal: none yet, yes, no, or yes without their name. */
 export type Answer = "pending" | "accepted" | "declined" | "anonymous";
 
-/** What the author's own reactions on their post say: DECLINE_EMOJI is no, a publish emoji yes, else nothing. */
+/** What the author's own reactions on their post say: REMOVE_EMOJI is no, a publish emoji yes, else nothing. */
 export type PostAnswer = "none" | "yes" | "declined";
 
 /**
