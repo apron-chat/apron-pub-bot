@@ -121,7 +121,7 @@ describe("commands", () => {
 
 	it("answers help with what the configuration allows", () => {
 		expect(parseCommand("@pub help", "pub")).toEqual({ kind: "help" });
-		const full = helpText({ botId: "pub", publishEmoji: "📣", linkEmoji: "🔗", confirmEmoji: "✅", consent: { accept: "👍", decline: "👎", anonymous: "🥷" }, publishRoles: ["admin", "mod"], commandRoles: ["admin", "mod"], feedUrl: "https://feed.test/feed.xml", itemLinks: true, announceRoom: "news", publishesHere: true });
+		const full = helpText({ botId: "pub", publishEmoji: "📣", linkEmoji: "🔗", confirmEmoji: "✅", removeEmoji: "🚫", consent: { accept: "👍", decline: "👎", anonymous: "🥷" }, publishRoles: ["admin", "mod"], commandRoles: ["admin", "mod"], feedUrl: "https://feed.test/feed.xml", itemLinks: true, announceRoom: "news", publishesHere: true });
 		expect(full).toContain("RSS feed: https://feed.test/feed.xml");
 		expect(full).toContain("**Publishing** (people with the role `admin` or `mod`):");
 		expect(full).toContain("and a link back to it");
@@ -130,8 +130,9 @@ describe("commands", () => {
 		expect(full).toContain("in #news.");
 		expect(full).toContain("Someone else's message waits for its author");
 		expect(full).toContain("👍 (yes), 👎 (no) or 🥷 (yes, without their name)");
+		expect(full).toContain("react 🚫 to it and it comes out of the feed");
 		expect(full).toContain("`@pub help`");
-		const bare = helpText({ botId: "pub", publishEmoji: "📣", confirmEmoji: "✅", publishRoles: [], commandRoles: ["admin"], itemLinks: false, publishesHere: false });
+		const bare = helpText({ botId: "pub", publishEmoji: "📣", confirmEmoji: "✅", removeEmoji: "🚫", publishRoles: [], commandRoles: ["admin"], itemLinks: false, publishesHere: false });
 		expect(bare).not.toContain("🔗");
 		expect(bare).not.toContain("http");
 		expect(bare).not.toContain("I also post");
@@ -160,7 +161,10 @@ describe("config", () => {
 
 	it("asks for consent by default, with answers that differ", () => {
 		const env = { BOT: undefined as never, APRON_SERVER: "chat.test", BOT_TOKEN: "t" };
-		expect(loadConfig(env)).toMatchObject({ consent: true, acceptEmoji: "👍", declineEmoji: "👎", anonymousEmoji: "🥷" });
+		expect(loadConfig(env)).toMatchObject({ consent: true, acceptEmoji: "👍", declineEmoji: "👎", anonymousEmoji: "🥷", removeEmoji: "🚫" });
+		expect(() => loadConfig({ ...env, REMOVE_EMOJI: "📣" })).toThrow("REMOVE_EMOJI must differ");
+		expect(() => loadConfig({ ...env, REMOVE_EMOJI: "👍" })).toThrow("REMOVE_EMOJI must differ");
+		expect(loadConfig({ ...env, REMOVE_EMOJI: "👎" }).removeEmoji).toBe("👎");
 		expect(loadConfig({ ...env, CONSENT: "false" }).consent).toBe(false);
 		expect(() => loadConfig({ ...env, DECLINE_EMOJI: "👍" })).toThrow("must differ");
 		// Entries that differ only in U+FE0F are the same reaction (§4.7).

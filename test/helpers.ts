@@ -78,6 +78,8 @@ export class FakeApron {
 	denyAllPublicRooms = false;
 	/** Refuse ext.push_filters.reactions.emojis_on_mine, as a server from before it does. */
 	denyEmojisOnMine = false;
+	/** The state that push_register answers. */
+	pushState = "verifying";
 	description: string | undefined;
 	avatar: string | undefined;
 
@@ -213,7 +215,7 @@ export class FakeApron {
 				if (this.denyAllPublicRooms && params.ext?.push_filters?.reactions?.all_public_rooms) throw Object.assign(new Error("all_public_rooms is not allowed"), { code: -32001 });
 				if (this.denyEmojisOnMine && params.ext?.push_filters?.reactions?.emojis_on_mine) throw Object.assign(new Error("ext.push_filters.reactions.emojis_on_mine is not a filter that this server applies"), { code: -32602 });
 				this.pushRegistrations.push(params);
-				return { endpoint_id: this.endpointId, state: "verifying" };
+				return { endpoint_id: this.endpointId, state: this.pushState };
 			case "room_list": {
 				this.roomListings++;
 				// A private room is listed only to its members; unjoined threads only by room_id (§4.2.1).

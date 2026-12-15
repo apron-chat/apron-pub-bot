@@ -4,11 +4,12 @@
  *
  * It follows shazow/apron's recipes/bot.md for a webhook bot:
  *
- * - On each scheduled run it signs in with its token, sets its name,
- *   registers its webhook (again, which keeps the endpoint_id) for mentions
- *   and reactions (`reactions` with ext:push_filters, else `records`), and
- *   reads `history` from where it last read, for edits, deletes, and
- *   reactions that no call brought.
+ * - A scheduled run registers its webhook for mentions and reactions
+ *   (`reactions` with ext:push_filters, else `records`; again every 6 hours,
+ *   which keeps the endpoint_id) and sets its name. While the webhook brings
+ *   reactions from every public room, a run connects only when something is
+ *   due; otherwise it also reads `history` from where it last read, for
+ *   edits, deletes, and reactions that no call brought.
  * - It checks each call's signature, answers the endpoint verification, and
  *   answers in the response where it can.
  * - A reaction with the publish emoji publishes the message to the feed,
@@ -151,6 +152,10 @@ export class PublicistBot {
 	}
 
 	private async chatRun(): Promise<void> {
+		// While the webhook brings every reaction and mention, a run connects only when something is due.
+		const covered = this.webhookCovers();
+		if (covered) this.store.set("history_paused", "1");
+		if (covered && !this.maintenanceDue()) return;
 		{
 			const session = this.session(false);
 			try {
@@ -160,16 +165,34 @@ export class PublicistBot {
 				this.store.setJson("you", you);
 				this.saveKeys(server);
 				const name = this.nameToSet(you);
-				if (name) await conn.request("me", { name });
+				if (name) {
+					const result = await conn.request<{ you?: User }>("me", { name });
+					this.store.setJson("you", result?.you ?? { ...you, name });
+					// A server may change the name (§1): what was asked is not asked again on that account.
+					this.store.set("name_sent", `${you.user_id}\n${name}`);
+				}
 				await this.register(session, server);
-				// The rooms, with where each one's log ends: history is read only where something changed,
-				// since a server allows few history requests a day (apron-server-cloudflare's free plan: 1000).
-				const listing = await this.listRooms(session);
-				const checkpoint = this.store.get("checkpoint");
-				const joinedMoved = !listing || checkpoint === undefined || (listing.joined ?? []).some((room) => !room.latest_log_id || logIdAfter(room.latest_log_id, checkpoint));
-				// Edits, deletes, commands, and reactions that no call brought, in the joined rooms.
-				if (joinedMoved) await this.catchUp(session, you);
-				if (listing) await this.watchRooms(session, you, listing);
+				if (this.webhookCovers()) {
+					// Edits and deletes of published posts come with the next reaction on them (any call carries
+					// the message's snapshot), so history is not read. Should the webhook stop covering, reading
+					// starts over at the newest records rather than at an old position.
+					this.store.set("history_paused", "1");
+				} else {
+					if (this.store.get("history_paused")) {
+						this.store.set("checkpoint", undefined);
+						this.store.set("rooms_head", undefined);
+						this.store.clearRoomCursors();
+						this.store.set("history_paused", undefined);
+					}
+					// The rooms, with where each one's log ends: history is read only where something changed,
+					// since a server allows few history requests a day (apron-server-cloudflare's free plan: 1000).
+					const listing = await this.listRooms(session);
+					const checkpoint = this.store.get("checkpoint");
+					const joinedMoved = !listing || checkpoint === undefined || (listing.joined ?? []).some((room) => !room.latest_log_id || logIdAfter(room.latest_log_id, checkpoint));
+					// Edits, deletes, commands, and reactions that no call brought, in the joined rooms.
+					if (joinedMoved) await this.catchUp(session, you);
+					if (listing) await this.watchRooms(session, you, listing);
+				}
 				// The newest server frame: a server MAY send one after sign-in, with more in it (§3.1).
 				this.saveServerInfo(conn.server ?? server);
 				this.reconcile(session);
@@ -180,6 +203,50 @@ export class PublicistBot {
 				session.close();
 			}
 		}
+	}
+
+	/**
+	 * Whether the webhook brings everything that the bot acts on: reactions with the publish emojis in
+	 * every public room, the answers on its consent prompts, and mentions, under the registration that
+	 * this configuration asks for. Otherwise each run reads history.
+	 */
+	private webhookCovers(): boolean {
+		if (this.store.get("webhook_state") !== "on" || !this.store.get("endpoint_id")) return false;
+		if (this.store.get("registration_config") !== this.registrationConfig()) return false;
+		const triggers = this.store.getJson<string[]>("triggers") ?? [];
+		if (!triggers.includes("reactions") || !triggers.includes("mentions")) return false;
+		const filter = this.store.getJson<{ reactions?: { all_public_rooms?: boolean; emojis_on_mine?: string[] } } | null>("push_filters");
+		// Without a filter, every reaction in the bot's rooms comes, but none from rooms it has not joined.
+		if (!filter?.reactions?.all_public_rooms) return false;
+		return !this.config.consent || Boolean(filter.reactions.emojis_on_mine?.length);
+	}
+
+	/** What a registration depends on in this configuration: a change registers again. */
+	private registrationConfig(): string {
+		const publicUrl = this.publicUrl();
+		return JSON.stringify({
+			url: publicUrl ? `${publicUrl}/apron` : null,
+			emojis: this.filterEmojis(),
+			consent: this.config.consent ? [this.config.acceptEmoji, this.config.declineEmoji] : null,
+		});
+	}
+
+	/** The emojis whose changes call the webhook, where the server offers ext:push_filters. */
+	private filterEmojis(): string[] {
+		const { publishEmoji, linkEmoji, anonymousEmoji, removeEmoji } = this.config;
+		return [publishEmoji, ...(linkEmoji ? [linkEmoji] : []), anonymousEmoji, removeEmoji];
+	}
+
+	/** Whether a run has something to do on the chat server, other than reading history. */
+	private maintenanceDue(): boolean {
+		if (this.now() - Number(this.store.get("registered_at") ?? 0) >= REREGISTER_MS) return true;
+		const you = this.store.getJson<User>("you");
+		if (!you) return true;
+		const name = this.nameToSet(you);
+		if (name && this.store.get("name_sent") !== `${you.user_id}\n${name}`) return true;
+		if (this.store.hasReconcile()) return true;
+		if (this.config.consent && (this.store.unprompted(1).length || this.store.expiredProposals(this.now() - PROPOSAL_TTL_MS, 1).length)) return true;
+		return false;
 	}
 
 	/** Every room that the bot can see, joined or not (§4.2.1); undefined where the server cannot list them. */
@@ -281,13 +348,13 @@ export class PublicistBot {
 		}
 		const webhookUrl = `${publicUrl}/apron`;
 		const triggers = wantedTriggers(offered.triggers);
-		// With ext:push_filters, only changes to the publish emoji and ANONYMOUS_EMOJI (an author's own
-		// toggle), in every public room too, and to the answers on the bot's own messages (its consent prompts). The server may refuse emojis_on_mine or
+		// With ext:push_filters, only changes to the publish emoji, ANONYMOUS_EMOJI (an author's own
+		// toggle) and REMOVE_EMOJI (an author's no on their own post), in every public room too, and to the answers on the bot's own messages (its consent prompts). The server may refuse emojis_on_mine or
 		// all_public_rooms, and then each next choice is tried, down to no filter: without emojis_on_mine,
 		// answers come with the next run's history instead.
 		const filters: (Record<string, unknown> | undefined)[] = [undefined];
 		if (triggers.includes("reactions") && server.capabilities?.includes("ext:push_filters")) {
-			const emojis = [this.config.publishEmoji, ...(this.config.linkEmoji ? [this.config.linkEmoji] : []), this.config.anonymousEmoji];
+			const emojis = this.filterEmojis();
 			const mine = this.config.consent ? { emojis_on_mine: [this.config.acceptEmoji, this.config.declineEmoji, this.config.anonymousEmoji] } : undefined;
 			filters.unshift(
 				...(mine ? [{ reactions: { emojis, ...mine, all_public_rooms: true } }] : []),
@@ -331,6 +398,7 @@ export class PublicistBot {
 			this.store.setJson("triggers", triggers);
 			this.store.set("webhook_state", result.state ?? "on");
 			this.store.set("registered_at", String(this.now()));
+			this.store.set("registration_config", this.registrationConfig());
 			if (result.reason) this.log(`webhook ${result.state}: ${result.reason}`);
 		} finally {
 			release();
@@ -543,6 +611,9 @@ export class PublicistBot {
 			return new Response(null, { status: 204 });
 		}
 		if (params.skipped) this.log(`server skipped ${params.skipped} calls for a limit`);
+		// A signed call means that deliveries go: the registration's state is "on" (§4.9.4).
+		const state = this.store.get("webhook_state");
+		if (state === "verifying" || state === "failing") this.store.set("webhook_state", "on");
 
 		try {
 			const text = await this.lock.run(() => this.handleCall(params));
@@ -732,9 +803,9 @@ export class PublicistBot {
 		}
 		const listed = item.publishers.includes(from.user_id);
 		if (from.user_id === item.author_id) {
-			// The author's DECLINE_EMOJI on their own post takes it out, whoever wants it. It's kept as their no, in a
+			// The author's REMOVE_EMOJI on their own post takes it out, whoever wants it. It's kept as their no, in a
 			// proposal without a question, which their own publish reaction (without the no) takes back.
-			if (hasEmoji(emojis, this.config.declineEmoji)) {
+			if (hasEmoji(emojis, this.config.removeEmoji)) {
 				this.log(`${from.user_id} declined their own ${set.message_id}`);
 				const others = item.publishers.filter((id) => id !== from.user_id);
 				this.store.saveProposal({ message_id: item.message_id, room_id: item.room_id, author_id: item.author_id, proposer_id: others[0] ?? from.user_id, publishers: others, full_publishers: item.full_publishers.filter((id) => id !== from.user_id), answer: "pending", post_answer: "declined", post_anonymous: this.wantsAnonymous(emojis), prompt_id: null, created_at: this.now() });
@@ -785,7 +856,7 @@ export class PublicistBot {
 		const others = proposal.full_publishers.filter((id) => id !== from.user_id);
 		if (from.user_id === proposal.author_id) {
 			// The author's reactions on their own post are an answer too, kept apart from the one on the question.
-			const declined = hasEmoji(emojis, this.config.declineEmoji);
+			const declined = hasEmoji(emojis, this.config.removeEmoji);
 			const publishes = wants && !declined;
 			const may = publishes && (listed || (await this.hasRole(this.config.publishRoles, from, set.room_id, context)));
 			await this.settle({
@@ -955,7 +1026,8 @@ export class PublicistBot {
 			} catch (error) {
 				this.log(`deleting the question about ${proposal.message_id} failed: ${error instanceof Error ? error.message : String(error)}`);
 				if (isRetryAfter(error)) return;
-				continue;
+				// invalid_params: the question is gone already (deleted by someone, unseen without history).
+				if (!(error instanceof ApronError && error.code === -32602)) continue;
 			}
 			this.log(`no answer about ${proposal.message_id} in 7 days: the proposal ends`);
 			this.store.deleteProposal(proposal.message_id);
@@ -1250,6 +1322,7 @@ export class PublicistBot {
 				linkEmoji: this.config.linkEmoji,
 				confirmEmoji: this.config.confirmEmoji,
 				consent: this.config.consent ? { accept: this.config.acceptEmoji, decline: this.config.declineEmoji, anonymous: this.config.anonymousEmoji } : undefined,
+				removeEmoji: this.config.removeEmoji,
 				publishRoles: this.config.publishRoles,
 				commandRoles: this.config.commandRoles,
 				feedUrl: this.config.feedAccess === "public" && publicUrl ? `${publicUrl}/feed.xml` : undefined,

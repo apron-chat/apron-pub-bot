@@ -4,7 +4,8 @@ name = "my-apron-pub-bot"
 main = "src/index.ts"
 compatibility_date = "2026-11-01"
 
-# Register, catch up on reactions, and poll followed feeds every 5 minutes.
+# Poll followed feeds every 5 minutes, and register the webhook again every 6 hours. Where the
+# webhook can't bring reactions from every public room, each run also reads history.
 # A feed is fetched at most every POLL_MIN_MINUTES, however often this runs.
 [triggers]
 crons = ["*/5 * * * *"]
@@ -44,6 +45,8 @@ CONSENT = "true"
 ACCEPT_EMOJI = "👍"
 DECLINE_EMOJI = "👎"
 ANONYMOUS_EMOJI = "🥷"
+# The author's reaction on their own post that takes it out of the feed, whoever else reacted.
+REMOVE_EMOJI = "🚫"
 # Comma-separated room_ids to publish from; empty: any public room, and private rooms the bot is in.
 PUBLISH_ROOMS = ""
 PUBLISH_PRIVATE = "false"
