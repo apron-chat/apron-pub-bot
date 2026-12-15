@@ -151,6 +151,9 @@ export class PublicistBot {
 	}
 
 	private async chatRun(): Promise<void> {
+		// While the webhook brings every reaction and mention, a run connects only when something is due.
+		const covered = this.webhookCovers();
+		if (covered && !this.maintenanceDue()) return;
 		{
 			const session = this.session(false);
 			try {
@@ -160,16 +163,32 @@ export class PublicistBot {
 				this.store.setJson("you", you);
 				this.saveKeys(server);
 				const name = this.nameToSet(you);
-				if (name) await conn.request("me", { name });
+				if (name) {
+					const result = await conn.request<{ you?: User }>("me", { name });
+					this.store.setJson("you", result?.you ?? { ...you, name });
+				}
 				await this.register(session, server);
-				// The rooms, with where each one's log ends: history is read only where something changed,
-				// since a server allows few history requests a day (apron-server-cloudflare's free plan: 1000).
-				const listing = await this.listRooms(session);
-				const checkpoint = this.store.get("checkpoint");
-				const joinedMoved = !listing || checkpoint === undefined || (listing.joined ?? []).some((room) => !room.latest_log_id || logIdAfter(room.latest_log_id, checkpoint));
-				// Edits, deletes, commands, and reactions that no call brought, in the joined rooms.
-				if (joinedMoved) await this.catchUp(session, you);
-				if (listing) await this.watchRooms(session, you, listing);
+				if (this.webhookCovers()) {
+					// Edits and deletes of published posts come with the next reaction on them (any call carries
+					// the message's snapshot), so history is not read. Should the webhook stop covering, reading
+					// starts over at the newest records rather than at an old position.
+					this.store.set("history_paused", "1");
+				} else {
+					if (this.store.get("history_paused")) {
+						this.store.set("checkpoint", undefined);
+						this.store.set("rooms_head", undefined);
+						this.store.clearRoomCursors();
+						this.store.set("history_paused", undefined);
+					}
+					// The rooms, with where each one's log ends: history is read only where something changed,
+					// since a server allows few history requests a day (apron-server-cloudflare's free plan: 1000).
+					const listing = await this.listRooms(session);
+					const checkpoint = this.store.get("checkpoint");
+					const joinedMoved = !listing || checkpoint === undefined || (listing.joined ?? []).some((room) => !room.latest_log_id || logIdAfter(room.latest_log_id, checkpoint));
+					// Edits, deletes, commands, and reactions that no call brought, in the joined rooms.
+					if (joinedMoved) await this.catchUp(session, you);
+					if (listing) await this.watchRooms(session, you, listing);
+				}
 				// The newest server frame: a server MAY send one after sign-in, with more in it (§3.1).
 				this.saveServerInfo(conn.server ?? server);
 				this.reconcile(session);
@@ -180,6 +199,47 @@ export class PublicistBot {
 				session.close();
 			}
 		}
+	}
+
+	/**
+	 * Whether the webhook brings everything that the bot acts on: reactions with the publish emojis in
+	 * every public room, the answers on its consent prompts, and mentions, under the registration that
+	 * this configuration asks for. Otherwise each run reads history.
+	 */
+	private webhookCovers(): boolean {
+		if (this.store.get("webhook_state") !== "on" || !this.store.get("endpoint_id")) return false;
+		if (this.store.get("registration_config") !== this.registrationConfig()) return false;
+		if (!(this.store.getJson<string[]>("triggers") ?? []).includes("reactions")) return false;
+		const filter = this.store.getJson<{ reactions?: { all_public_rooms?: boolean; emojis_on_mine?: string[] } } | null>("push_filters");
+		// Without a filter, every reaction in the bot's rooms comes, but none from rooms it has not joined.
+		if (!filter?.reactions?.all_public_rooms) return false;
+		return !this.config.consent || Boolean(filter.reactions.emojis_on_mine?.length);
+	}
+
+	/** What a registration depends on in this configuration: a change registers again. */
+	private registrationConfig(): string {
+		const publicUrl = this.publicUrl();
+		return JSON.stringify({
+			url: publicUrl ? `${publicUrl}/apron` : null,
+			emojis: this.filterEmojis(),
+			consent: this.config.consent ? [this.config.acceptEmoji, this.config.declineEmoji] : null,
+		});
+	}
+
+	/** The emojis whose changes call the webhook, where the server offers ext:push_filters. */
+	private filterEmojis(): string[] {
+		const { publishEmoji, linkEmoji, anonymousEmoji, declineEmoji } = this.config;
+		return [...new Set([publishEmoji, ...(linkEmoji ? [linkEmoji] : []), anonymousEmoji, declineEmoji])];
+	}
+
+	/** Whether a run has something to do on the chat server, other than reading history. */
+	private maintenanceDue(): boolean {
+		if (this.now() - Number(this.store.get("registered_at") ?? 0) >= REREGISTER_MS) return true;
+		const you = this.store.getJson<User>("you");
+		if (!you || this.nameToSet(you)) return true;
+		if (this.store.hasReconcile()) return true;
+		if (this.config.consent && (this.store.unprompted(1).length || this.store.expiredProposals(this.now() - PROPOSAL_TTL_MS, 1).length)) return true;
+		return false;
 	}
 
 	/** Every room that the bot can see, joined or not (§4.2.1); undefined where the server cannot list them. */
@@ -281,13 +341,13 @@ export class PublicistBot {
 		}
 		const webhookUrl = `${publicUrl}/apron`;
 		const triggers = wantedTriggers(offered.triggers);
-		// With ext:push_filters, only changes to the publish emoji and ANONYMOUS_EMOJI (an author's own
-		// toggle), in every public room too, and to the answers on the bot's own messages (its consent prompts). The server may refuse emojis_on_mine or
+		// With ext:push_filters, only changes to the publish emoji, ANONYMOUS_EMOJI (an author's own
+		// toggle) and DECLINE_EMOJI (an author's no on their own post), in every public room too, and to the answers on the bot's own messages (its consent prompts). The server may refuse emojis_on_mine or
 		// all_public_rooms, and then each next choice is tried, down to no filter: without emojis_on_mine,
 		// answers come with the next run's history instead.
 		const filters: (Record<string, unknown> | undefined)[] = [undefined];
 		if (triggers.includes("reactions") && server.capabilities?.includes("ext:push_filters")) {
-			const emojis = [this.config.publishEmoji, ...(this.config.linkEmoji ? [this.config.linkEmoji] : []), this.config.anonymousEmoji];
+			const emojis = this.filterEmojis();
 			const mine = this.config.consent ? { emojis_on_mine: [this.config.acceptEmoji, this.config.declineEmoji, this.config.anonymousEmoji] } : undefined;
 			filters.unshift(
 				...(mine ? [{ reactions: { emojis, ...mine, all_public_rooms: true } }] : []),
@@ -331,6 +391,7 @@ export class PublicistBot {
 			this.store.setJson("triggers", triggers);
 			this.store.set("webhook_state", result.state ?? "on");
 			this.store.set("registered_at", String(this.now()));
+			this.store.set("registration_config", this.registrationConfig());
 			if (result.reason) this.log(`webhook ${result.state}: ${result.reason}`);
 		} finally {
 			release();
@@ -543,6 +604,9 @@ export class PublicistBot {
 			return new Response(null, { status: 204 });
 		}
 		if (params.skipped) this.log(`server skipped ${params.skipped} calls for a limit`);
+		// A signed call means that deliveries go: the registration's state is "on" (§4.9.4).
+		const state = this.store.get("webhook_state");
+		if (state === "verifying" || state === "failing") this.store.set("webhook_state", "on");
 
 		try {
 			const text = await this.lock.run(() => this.handleCall(params));

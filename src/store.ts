@@ -366,6 +366,10 @@ export class Store {
 		this.sql.exec(`INSERT INTO reconcile (message_id, at) VALUES (?, ?) ON CONFLICT DO NOTHING`, messageId, now);
 	}
 
+	hasReconcile(): boolean {
+		return this.sql.exec(`SELECT 1 FROM reconcile LIMIT 1`).toArray().length > 0;
+	}
+
 	takeReconcile(limit: number): string[] {
 		const ids = this.sql.exec(`SELECT message_id FROM reconcile ORDER BY at LIMIT ?`, limit).toArray().map((row) => String(row.message_id));
 		for (const id of ids) this.sql.exec(`DELETE FROM reconcile WHERE message_id = ?`, id);
@@ -452,6 +456,10 @@ export class Store {
 
 	setRoomCursor(roomId: string, logId: string): void {
 		this.sql.exec(`INSERT INTO room_cursors (room_id, log_id) VALUES (?, ?) ON CONFLICT (room_id) DO UPDATE SET log_id = excluded.log_id`, roomId, logId);
+	}
+
+	clearRoomCursors(): void {
+		this.sql.exec(`DELETE FROM room_cursors`);
 	}
 
 	deleteRoomCursor(roomId: string): void {

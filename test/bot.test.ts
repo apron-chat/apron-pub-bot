@@ -204,10 +204,10 @@ describe("the trigger reactions", () => {
 	it("is registered with a filter for the publish emoji in every public room, and without it where refused", async () => {
 		const { apron } = await setup({ PUBLISH_EMOJI: ":publish:" }, { ...offered, before: (apron) => apron.capabilities.push("ext:push_filters") });
 		expect(apron.pushRegistrations).toEqual([
-			{ kind: "webhook", url: "https://bot.test/apron", triggers: ["mentions", "reactions"], mode: "full", ext: { push_filters: { reactions: { emojis: [":publish:", "🔗", "🥷"], all_public_rooms: true } } } },
+			{ kind: "webhook", url: "https://bot.test/apron", triggers: ["mentions", "reactions"], mode: "full", ext: { push_filters: { reactions: { emojis: [":publish:", "🔗", "🥷", "👎"], all_public_rooms: true } } } },
 		]);
 		const { apron: strict, logs } = await setup({}, { ...offered, before: (apron) => (apron.capabilities.push("ext:push_filters"), (apron.denyAllPublicRooms = true)) });
-		expect(strict.pushRegistrations.map((params) => params.ext)).toEqual([{ push_filters: { reactions: { emojis: ["📣", "🔗", "🥷"] } } }]);
+		expect(strict.pushRegistrations.map((params) => params.ext)).toEqual([{ push_filters: { reactions: { emojis: ["📣", "🔗", "🥷", "👎"] } } }]);
 		expect(logs.join("\n")).toContain("all_public_rooms is not allowed");
 		const { apron: plain } = await setup({}, offered);
 		expect(plain.pushRegistrations.map((params) => [params.triggers, params.ext])).toEqual([[["mentions", "reactions"], undefined]]);
@@ -227,6 +227,92 @@ describe("the trigger reactions", () => {
 		apron.runResponse(await (await bot.handleWebhook(await apron.recordsCall({ messages: [message], reactions: [added] }))).text());
 		expect(await (await feedXml(bot)).text()).not.toContain("Once only");
 		expect(apron.sent.slice(before).filter((frame) => frame.method === "reactions" || (frame.method === "message" && frame.user === "pub"))).toEqual([]);
+	});
+});
+
+describe("scheduled runs while the webhook brings reactions", () => {
+	const covered = { triggers: ["mentions", "replies", "private", "joined", "records", "reactions"], before: (apron: FakeApron) => (apron.capabilities.push("ext:push_filters"), (apron.pushState = "on")) };
+
+	it("do not connect while nothing is due, and do not read history", async () => {
+		const { apron, bot } = await setup({}, covered);
+		const connections = apron.connections;
+		await bot.tick();
+		await bot.tick();
+		expect(apron.connections).toBe(connections);
+
+		// Reactions come by call; the ✅ goes back in the response.
+		const message = apron.post("bob", "general", { text: "By webhook" });
+		apron.runResponse(await (await bot.handleWebhook(await apron.recordsCall({ messages: [message], reactions: [apron.react("alice", message.message_id!, ["📣"])] }))).text());
+		expect(await (await feedXml(bot)).text()).toContain("By webhook");
+		await bot.tick();
+		expect(apron.connections).toBe(connections);
+		expect(apron.sentBy("history")).toEqual([]);
+	});
+
+	it("connect to register again when the registration is old", async () => {
+		let now = Date.now();
+		const { apron, bot } = await setup({}, { ...covered, now: () => now });
+		const connections = apron.connections;
+		now += 6 * 60 * 60 * 1000;
+		await bot.tick();
+		expect(apron.connections).toBe(connections + 1);
+		expect(apron.pushRegistrations).toHaveLength(2);
+		expect(apron.sentBy("history")).toEqual([]);
+	});
+
+	it("connect while the registration is verifying, until a call comes", async () => {
+		const { apron, bot } = await setup({}, { ...covered, before: (apron) => apron.capabilities.push("ext:push_filters") });
+		const connections = apron.connections;
+		await bot.tick();
+		expect(apron.connections).toBe(connections + 1);
+		await bot.handleWebhook(await apron.recordsCall({ messages: [apron.post("bob", "general", { text: "Hello" })] }));
+		await bot.tick();
+		expect(apron.connections).toBe(connections + 1);
+	});
+
+	it("connect to ask an author whose question did not go out, with consent on", async () => {
+		const { apron, bot, store } = await setup({ CONSENT: "on" }, covered);
+		const connections = apron.connections;
+		await bot.tick();
+		expect(apron.connections).toBe(connections);
+		const message = apron.post("bob", "general", { text: "Ask me" });
+		store.saveProposal({ message_id: message.message_id!, room_id: "general", author_id: "bob", proposer_id: "alice", publishers: ["alice"], full_publishers: ["alice"], answer: "pending", post_answer: "none", post_anonymous: false, prompt_id: null, created_at: Date.now() });
+		await bot.tick();
+		expect(apron.connections).toBe(connections + 1);
+		expect(JSON.stringify(apron.sentBy("message"))).toContain("Your post was proposed");
+		expect(apron.sentBy("history")).toEqual([]);
+	});
+
+	it("refresh an edited post when someone reacts again", async () => {
+		const { apron, bot } = await setup({}, covered);
+		const message = apron.post("bob", "general", { text: "First draft" });
+		apron.runResponse(await (await bot.handleWebhook(await apron.recordsCall({ messages: [message], reactions: [apron.react("alice", message.message_id!, ["📣"])] }))).text());
+		const edited = apron.edit(message.message_id!, { body: { text: "Final words" } });
+		await bot.tick();
+		expect(await (await feedXml(bot)).text()).toContain("First draft");
+		// The call for the new reaction carries the message as it is now.
+		apron.runResponse(await (await bot.handleWebhook(await apron.recordsCall({ messages: [edited], reactions: [apron.react("bob", message.message_id!, ["📣"])] }))).text());
+		const text = await (await feedXml(bot)).text();
+		expect(text).toContain("Final words");
+		expect(text).not.toContain("First draft");
+	});
+
+	it("read history again from now on when the webhook stops covering", async () => {
+		const { apron, bot, store } = await setup({}, covered);
+		await bot.tick();
+		expect(store.get("history_paused")).toBe("1");
+		// Not acted on: it came while history was not read, and no call brought it.
+		apron.react("alice", apron.post("bob", "general", { text: "Missed" }).message_id!, ["📣"]);
+		apron.pushState = "paused";
+		store.set("webhook_state", "paused");
+		await bot.tick();
+		expect(store.get("history_paused")).toBeUndefined();
+		const message = apron.post("bob", "general", { text: "Read from history" });
+		apron.react("alice", message.message_id!, ["📣"]);
+		await bot.tick();
+		const xml = await (await feedXml(bot)).text();
+		expect(xml).toContain("Read from history");
+		expect(xml).not.toContain("Missed");
 	});
 });
 
@@ -1010,12 +1096,12 @@ describe("consent", () => {
 	it("is registered for the answers on its own messages, and without that filter where the server lacks it", async () => {
 		const offered = { triggers: ["mentions", "replies", "private", "joined", "records", "reactions"] };
 		const { apron } = await setup(consent, { ...offered, before: (apron) => apron.capabilities.push("ext:push_filters") });
-		expect(apron.pushRegistrations.map((params) => params.ext)).toEqual([{ push_filters: { reactions: { emojis: ["📣", "🔗", "🥷"], emojis_on_mine: ["👍", "👎", "🥷"], all_public_rooms: true } } }]);
+		expect(apron.pushRegistrations.map((params) => params.ext)).toEqual([{ push_filters: { reactions: { emojis: ["📣", "🔗", "🥷", "👎"], emojis_on_mine: ["👍", "👎", "🥷"], all_public_rooms: true } } }]);
 		const { apron: older, logs } = await setup(consent, { ...offered, before: (apron) => (apron.capabilities.push("ext:push_filters"), (apron.denyEmojisOnMine = true)) });
-		expect(older.pushRegistrations.map((params) => params.ext)).toEqual([{ push_filters: { reactions: { emojis: ["📣", "🔗", "🥷"], all_public_rooms: true } } }]);
+		expect(older.pushRegistrations.map((params) => params.ext)).toEqual([{ push_filters: { reactions: { emojis: ["📣", "🔗", "🥷", "👎"], all_public_rooms: true } } }]);
 		expect(logs.join("\n")).toContain("emojis_on_mine is not a filter");
 		const { apron: off } = await setup({}, { ...offered, before: (apron) => apron.capabilities.push("ext:push_filters") });
-		expect(off.pushRegistrations.map((params) => params.ext)).toEqual([{ push_filters: { reactions: { emojis: ["📣", "🔗", "🥷"], all_public_rooms: true } } }]);
+		expect(off.pushRegistrations.map((params) => params.ext)).toEqual([{ push_filters: { reactions: { emojis: ["📣", "🔗", "🥷", "👎"], all_public_rooms: true } } }]);
 	});
 
 	it("posts a question again on the next run when posting it failed", async () => {
