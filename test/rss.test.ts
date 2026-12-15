@@ -163,6 +163,8 @@ describe("config", () => {
 		const env = { BOT: undefined as never, APRON_SERVER: "chat.test", BOT_TOKEN: "t" };
 		expect(loadConfig(env)).toMatchObject({ consent: true, acceptEmoji: "👍", declineEmoji: "👎", anonymousEmoji: "🥷", removeEmoji: "🚫" });
 		expect(() => loadConfig({ ...env, REMOVE_EMOJI: "📣" })).toThrow("REMOVE_EMOJI must differ");
+		expect(() => loadConfig({ ...env, REMOVE_EMOJI: "👍" })).toThrow("REMOVE_EMOJI must differ");
+		expect(loadConfig({ ...env, REMOVE_EMOJI: "👎" }).removeEmoji).toBe("👎");
 		expect(loadConfig({ ...env, CONSENT: "false" }).consent).toBe(false);
 		expect(() => loadConfig({ ...env, DECLINE_EMOJI: "👍" })).toThrow("must differ");
 		// Entries that differ only in U+FE0F are the same reaction (§4.7).

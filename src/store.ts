@@ -458,8 +458,10 @@ export class Store {
 		this.sql.exec(`INSERT INTO room_cursors (room_id, log_id) VALUES (?, ?) ON CONFLICT (room_id) DO UPDATE SET log_id = excluded.log_id`, roomId, logId);
 	}
 
+	/** Forgets where history was read: every room's cursor, and where each parent's threads were last listed. */
 	clearRoomCursors(): void {
 		this.sql.exec(`DELETE FROM room_cursors`);
+		this.sql.exec(`DELETE FROM meta WHERE key LIKE 'threads_head:%'`);
 	}
 
 	deleteRoomCursor(roomId: string): void {

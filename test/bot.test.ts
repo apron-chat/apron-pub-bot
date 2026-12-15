@@ -297,6 +297,24 @@ describe("scheduled runs while the webhook brings reactions", () => {
 		expect(text).not.toContain("First draft");
 	});
 
+	it("read history where the server offers no trigger mentions, for commands", async () => {
+		const { apron, bot, store } = await setup({}, { ...covered, triggers: ["records", "reactions"] });
+		expect(store.getJson("triggers")).toEqual(["reactions"]);
+		const connections = apron.connections;
+		await bot.tick();
+		expect(apron.connections).toBe(connections + 1);
+	});
+
+	it("don't ask again for a name that the server changed", async () => {
+		const { apron, bot } = await setup({ BOT_NAME: "Town Crier" }, { ...covered, before: (apron) => (covered.before(apron), (apron.users.set("pub", { ...apron.users.get("pub")!, name: "pub" }))) });
+		// The server keeps its own spelling.
+		apron.users.set("pub", { ...apron.users.get("pub")!, name: "town crier" });
+		const connections = apron.connections;
+		await bot.tick();
+		await bot.tick();
+		expect(apron.connections).toBeLessThanOrEqual(connections + 1);
+	});
+
 	it("read history again from now on when the webhook stops covering", async () => {
 		const { apron, bot, store } = await setup({}, covered);
 		await bot.tick();

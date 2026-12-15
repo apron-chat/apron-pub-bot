@@ -4,7 +4,8 @@ name = "my-apron-pub-bot"
 main = "src/index.ts"
 compatibility_date = "2026-11-01"
 
-# Register, catch up on reactions, and poll followed feeds every 5 minutes.
+# Poll followed feeds every 5 minutes, and register the webhook again every 6 hours. Where the
+# webhook can't bring reactions from every public room, each run also reads history.
 # A feed is fetched at most every POLL_MIN_MINUTES, however often this runs.
 [triggers]
 crons = ["*/5 * * * *"]

@@ -212,7 +212,8 @@ export function loadConfig(env: Env): Config {
 	if (answers.some((emoji, i) => answers.slice(0, i).some((other) => sameEmoji(other, emoji)))) throw new Error("ACCEPT_EMOJI, DECLINE_EMOJI and ANONYMOUS_EMOJI must differ");
 	if (answers.some((emoji) => sameEmoji(emoji, publishEmoji) || (linkEmoji !== undefined && sameEmoji(emoji, linkEmoji)))) throw new Error("ACCEPT_EMOJI, DECLINE_EMOJI and ANONYMOUS_EMOJI must differ from PUBLISH_EMOJI and LINK_EMOJI");
 	const removeEmoji = env.REMOVE_EMOJI?.trim() || "🚫";
-	if ([publishEmoji, linkEmoji, answers[2]].some((emoji) => emoji !== undefined && sameEmoji(emoji, removeEmoji))) throw new Error("REMOVE_EMOJI must differ from PUBLISH_EMOJI, LINK_EMOJI and ANONYMOUS_EMOJI");
+	// The same as DECLINE_EMOJI is allowed: one reaction is then the no on the question and on the post.
+	if ([publishEmoji, linkEmoji, answers[0], answers[2]].some((emoji) => emoji !== undefined && sameEmoji(emoji, removeEmoji))) throw new Error("REMOVE_EMOJI must differ from PUBLISH_EMOJI, LINK_EMOJI, ACCEPT_EMOJI and ANONYMOUS_EMOJI");
 	return {
 		server,
 		token: env.BOT_TOKEN.trim(),

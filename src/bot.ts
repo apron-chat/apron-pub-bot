@@ -4,11 +4,12 @@
  *
  * It follows shazow/apron's recipes/bot.md for a webhook bot:
  *
- * - On each scheduled run it signs in with its token, sets its name,
- *   registers its webhook (again, which keeps the endpoint_id) for mentions
- *   and reactions (`reactions` with ext:push_filters, else `records`), and
- *   reads `history` from where it last read, for edits, deletes, and
- *   reactions that no call brought.
+ * - A scheduled run registers its webhook for mentions and reactions
+ *   (`reactions` with ext:push_filters, else `records`; again every 6 hours,
+ *   which keeps the endpoint_id) and sets its name. While the webhook brings
+ *   reactions from every public room, a run connects only when something is
+ *   due; otherwise it also reads `history` from where it last read, for
+ *   edits, deletes, and reactions that no call brought.
  * - It checks each call's signature, answers the endpoint verification, and
  *   answers in the response where it can.
  * - A reaction with the publish emoji publishes the message to the feed,
@@ -153,6 +154,7 @@ export class PublicistBot {
 	private async chatRun(): Promise<void> {
 		// While the webhook brings every reaction and mention, a run connects only when something is due.
 		const covered = this.webhookCovers();
+		if (covered) this.store.set("history_paused", "1");
 		if (covered && !this.maintenanceDue()) return;
 		{
 			const session = this.session(false);
@@ -166,6 +168,8 @@ export class PublicistBot {
 				if (name) {
 					const result = await conn.request<{ you?: User }>("me", { name });
 					this.store.setJson("you", result?.you ?? { ...you, name });
+					// A server may change the name (§1): what was asked is not asked again on that account.
+					this.store.set("name_sent", `${you.user_id}\n${name}`);
 				}
 				await this.register(session, server);
 				if (this.webhookCovers()) {
@@ -209,7 +213,8 @@ export class PublicistBot {
 	private webhookCovers(): boolean {
 		if (this.store.get("webhook_state") !== "on" || !this.store.get("endpoint_id")) return false;
 		if (this.store.get("registration_config") !== this.registrationConfig()) return false;
-		if (!(this.store.getJson<string[]>("triggers") ?? []).includes("reactions")) return false;
+		const triggers = this.store.getJson<string[]>("triggers") ?? [];
+		if (!triggers.includes("reactions") || !triggers.includes("mentions")) return false;
 		const filter = this.store.getJson<{ reactions?: { all_public_rooms?: boolean; emojis_on_mine?: string[] } } | null>("push_filters");
 		// Without a filter, every reaction in the bot's rooms comes, but none from rooms it has not joined.
 		if (!filter?.reactions?.all_public_rooms) return false;
@@ -236,7 +241,9 @@ export class PublicistBot {
 	private maintenanceDue(): boolean {
 		if (this.now() - Number(this.store.get("registered_at") ?? 0) >= REREGISTER_MS) return true;
 		const you = this.store.getJson<User>("you");
-		if (!you || this.nameToSet(you)) return true;
+		if (!you) return true;
+		const name = this.nameToSet(you);
+		if (name && this.store.get("name_sent") !== `${you.user_id}\n${name}`) return true;
 		if (this.store.hasReconcile()) return true;
 		if (this.config.consent && (this.store.unprompted(1).length || this.store.expiredProposals(this.now() - PROPOSAL_TTL_MS, 1).length)) return true;
 		return false;
@@ -1019,7 +1026,8 @@ export class PublicistBot {
 			} catch (error) {
 				this.log(`deleting the question about ${proposal.message_id} failed: ${error instanceof Error ? error.message : String(error)}`);
 				if (isRetryAfter(error)) return;
-				continue;
+				// invalid_params: the question is gone already (deleted by someone, unseen without history).
+				if (!(error instanceof ApronError && error.code === -32602)) continue;
 			}
 			this.log(`no answer about ${proposal.message_id} in 7 days: the proposal ends`);
 			this.store.deleteProposal(proposal.message_id);
